@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+user_data/data/
+user_data/logs/
+user_data/trademate/
+user_data/*.sqlite*
+config/*.live.json
+.env
