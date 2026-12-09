@@ -7,6 +7,7 @@ after preflight has seen a successful account call.
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 from datetime import datetime
@@ -20,6 +21,7 @@ from .ledger import MarketClosed, OrderRequest, PaperLedger
 from .strategy import Candle, Proposal, TrendStrategy
 
 _EPS = 1e-12
+logger = logging.getLogger("trademate.stocks.engine")
 
 
 def approve_entry(
@@ -149,9 +151,11 @@ class StockEngine:
         except Exception as exc:
             from .upstox import UpstoxError
 
-            if isinstance(exc, UpstoxError) and exc.static_ip_blocked:
-                self.account_message = str(exc)
-            self.last_error = str(exc)
+            if isinstance(exc, UpstoxError):
+                self._note_upstox_error(exc)
+            else:
+                self.last_error = str(exc)
+                logger.warning("Stock loop failed: %s", exc)
 
     def _refresh_prices(self) -> None:
         from .upstox import UpstoxError
@@ -159,14 +163,12 @@ class StockEngine:
         try:
             got = self.market.ltp_symbols(list(self.config.watchlist))
         except UpstoxError as exc:
-            if exc.static_ip_blocked:
-                self.account_message = str(exc)
-            self.market_data = "offline"
-            self.last_error = str(exc)
+            self._note_upstox_error(exc)
             return
         except Exception as exc:
             self.market_data = "offline"
             self.last_error = str(exc)
+            logger.warning("Market data failed: %s", exc)
             return
         if got:
             self.prices.update(got)
@@ -175,6 +177,20 @@ class StockEngine:
                 self.last_error = ""
         elif not self.prices:
             self.market_data = "offline"
+
+    def _note_upstox_error(self, exc: object) -> None:
+        from .upstox import UpstoxError
+
+        if not isinstance(exc, UpstoxError):
+            return
+        self.market_data = "offline"
+        self.last_error = str(exc)
+        if exc.static_ip_blocked or exc.cloudflare_blocked:
+            if self.account_message != str(exc):
+                self.account_message = str(exc)
+                logger.warning("%s", exc)
+            return
+        logger.warning("Upstox request failed: %s", exc)
 
     def _mark_risk(self, now: datetime) -> None:
         equity = self.account.equity(self.prices)
