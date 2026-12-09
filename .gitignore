@@ -12,4 +12,7 @@ config/*.live.json
 user_data/backtest_results/
 *.sqlite-*
 config/config.local.json
+config/config.secrets.json
 config/dashboard-login.txt
+dashboard/node_modules/
+dashboard/dist/

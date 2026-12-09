@@ -225,3 +225,21 @@ def test_save_leaves_no_temp_files(tmp_path):
     path = tmp_path / "state" / "risk_state.json"
     engine().save(path)
     assert [p.name for p in path.parent.iterdir()] == ["risk_state.json"]
+
+
+def test_max_capital_quote_shrinks_new_risk_only():
+    cfg = RiskConfig(fee_rate=0.0, slippage_rate=0.0, max_capital_quote=1_000)
+    e = RiskEngine(cfg, 10_000, T0)
+    decision = e.evaluate_entry("BTC/USDT", 100, 95, 115, {})
+    # 0.5% of the 1,000 cap, not of the 10,000 account
+    assert decision.allowed
+    assert decision.risk_amount == pytest.approx(5)
+    assert decision.quantity == pytest.approx(1)
+    assert e.remaining_daily_budget() == pytest.approx(200)
+
+
+def test_max_capital_quote_must_be_positive():
+    with pytest.raises(ValueError):
+        RiskConfig(max_capital_quote=0)
+    with pytest.raises(ValueError):
+        RiskConfig(max_capital_quote=-10)

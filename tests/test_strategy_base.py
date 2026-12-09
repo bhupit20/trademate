@@ -213,3 +213,33 @@ def test_open_positions_count_at_market_value(bot):
     bot.open_trades = [FakeTrade("ETH/USDT", 1_000, 200.0)]  # worth 500 at a price of 100
     bot.wallets = SimpleNamespace(get_free=lambda currency: 9_000.0)
     assert bot._equity() == pytest.approx(9_500.0)
+
+
+def test_live_entries_are_blocked_until_preflight_passes(bot, monkeypatch):
+    from trademate.preflight import PreflightReport
+
+    bot.config["dry_run"] = False
+    bot.dp.runmode = RunMode.LIVE
+    monkeypatch.setattr(
+        strategy_base,
+        "run_preflight",
+        lambda *args, **kwargs: PreflightReport(False, ("confirm",), ()),
+    )
+    start(bot)
+    assert bot.custom_stake_amount("BTC/USDT", NOW, 100.0, 5_000, 10, 9_900, 1.0, None, "long") == 0.0
+    assert not bot.confirm_trade_entry("BTC/USDT", "limit", 1.0, 100.0, "GTC", NOW, None, "long")
+
+
+def test_live_entries_proceed_when_preflight_passes(bot, monkeypatch):
+    from trademate.preflight import PreflightReport
+
+    bot.config["dry_run"] = False
+    bot.dp.runmode = RunMode.LIVE
+    monkeypatch.setattr(
+        strategy_base,
+        "run_preflight",
+        lambda *args, **kwargs: PreflightReport(True, (), ()),
+    )
+    start(bot)
+    stake = bot.custom_stake_amount("BTC/USDT", NOW, 100.0, 5_000, 10, 9_900, 1.0, None, "long")
+    assert stake > 0

@@ -9,6 +9,7 @@ cannot be changed by a subclass at runtime.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy, stoploss_from_absolute
 
+from .preflight import PreflightReport, run_preflight
+from .risk_api import install_api_extension
 from .risk_engine import Decision, RiskConfig, RiskEngine
 
 logger = logging.getLogger(__name__)
@@ -54,6 +57,7 @@ class TradeMateBase(IStrategy):
         self.state_path = Path(config.get("user_data_dir", "user_data")) / "trademate" / "risk_state.json"
         self._engine: RiskEngine | None = None
         self._pending: dict[str, tuple[float, float]] = {}
+        self._live_gate: PreflightReport | None = None
 
     # ------------------------------------------------------- to be implemented
 
@@ -108,7 +112,40 @@ class TradeMateBase(IStrategy):
 
     # -------------------------------------------------------------- Freqtrade
 
+    def _is_live_run(self) -> bool:
+        if self.config.get("dry_run", True) is not False:
+            return False
+        return getattr(self.dp, "runmode", None) == RunMode.LIVE
+
+    def _ensure_live_gate(self) -> None:
+        """Run the live preflight once. A failure blocks new entries for this process."""
+        if self._live_gate is not None or not self._is_live_run():
+            return
+        try:
+            # Already inside a TradeMate strategy, so don't import it again.
+            self._live_gate = run_preflight(
+                dict(self.config),
+                environ=os.environ,
+                strategy_checker=lambda _cfg: (True, "ok"),
+            )
+        except Exception:
+            logger.exception("TradeMate live preflight crashed")
+            self._live_gate = PreflightReport(
+                False, ("live preflight could not be completed",), ()
+            )
+        if not self._live_gate.ok:
+            logger.critical(
+                "TradeMate refused live entries: %s", "; ".join(self._live_gate.errors)
+            )
+
+    def _live_entries_blocked(self) -> bool:
+        if not self._is_live_run():
+            return False
+        self._ensure_live_gate()
+        return self._live_gate is None or not self._live_gate.ok
+
     def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
+        self._ensure_live_gate()
         now = self._utc(current_time)
         equity = self._equity()
         if equity <= 0:
@@ -140,6 +177,9 @@ class TradeMateBase(IStrategy):
         side: str,
         **kwargs,
     ) -> float:
+        if self._live_entries_blocked():
+            logger.info("TradeMate rejected %s: live preflight did not pass", pair)
+            return 0.0
         decision = self._decide(pair, current_rate)
         if not decision.allowed:
             logger.info("TradeMate rejected %s: %s", pair, "; ".join(decision.reasons))
@@ -158,6 +198,9 @@ class TradeMateBase(IStrategy):
         side: str,
         **kwargs,
     ) -> bool:
+        if self._live_entries_blocked():
+            logger.info("TradeMate blocked live entry %s: preflight did not pass", pair)
+            return False
         decision = self._decide(pair, rate)
         if not decision.allowed:
             logger.info("TradeMate blocked entry %s: %s", pair, "; ".join(decision.reasons))
@@ -215,3 +258,8 @@ class TradeMateBase(IStrategy):
         if target is not None and current_rate >= float(target):
             return "target_hit"
         return None
+
+
+# Register the risk route before the bot builds its API server. Strategy load
+# happens first, so the route is already on the router when the server starts.
+install_api_extension()

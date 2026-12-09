@@ -1,0 +1,91 @@
+{
+  "bot_name": "TradeMate",
+  "dry_run": false,
+  "available_capital": 500,
+  "max_open_trades": 3,
+  "stake_currency": "USDT",
+  "stake_amount": "unlimited",
+  "tradable_balance_ratio": 0.99,
+  "fiat_display_currency": "USD",
+  "timeframe": "4h",
+  "strategy": "TradeMateTrend",
+  "force_entry_enable": false,
+  "cancel_open_orders_on_exit": false,
+  "initial_state": "stopped",
+  "unfilledtimeout": {
+    "entry": 30,
+    "exit": 10,
+    "exit_timeout_count": 0,
+    "unit": "minutes"
+  },
+  "entry_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1,
+    "price_last_balance": 0.0,
+    "check_depth_of_market": {
+      "enabled": false,
+      "bids_to_ask_delta": 1
+    }
+  },
+  "exit_pricing": {
+    "price_side": "other",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exchange": {
+    "name": "binance",
+    "key": "",
+    "secret": "",
+    "password": "",
+    "ccxt_config": {},
+    "ccxt_async_config": {},
+    "pair_whitelist": [
+      "BTC/USDT",
+      "ETH/USDT",
+      "SOL/USDT"
+    ],
+    "pair_blacklist": []
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "telegram": {
+    "enabled": false,
+    "token": "",
+    "chat_id": ""
+  },
+  "api_server": {
+    "enabled": true,
+    "listen_ip_address": "127.0.0.1",
+    "listen_port": 8080,
+    "verbosity": "error",
+    "enable_openapi": false,
+    "jwt_secret_key": "replace-with-a-long-random-string-before-live",
+    "CORS_origins": [
+      "http://127.0.0.1:5173",
+      "http://localhost:5173",
+      "http://127.0.0.1:8088",
+      "http://localhost:8088"
+    ],
+    "username": "trademate",
+    "password": ""
+  },
+  "trademate_risk": {
+    "max_deployed_pct": 0.5,
+    "max_daily_loss_pct": 0.02,
+    "max_weekly_loss_pct": 0.04,
+    "risk_per_trade_pct": 0.005,
+    "min_reward_risk": 3.0,
+    "max_open_positions": 3,
+    "max_asset_exposure_pct": 0.2,
+    "fee_rate": 0.001,
+    "slippage_rate": 0.0005,
+    "max_capital_quote": 500
+  },
+  "internals": {
+    "process_throttle_secs": 5
+  }
+}

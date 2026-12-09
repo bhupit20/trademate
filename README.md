@@ -2,7 +2,7 @@
 
 **A risk-first crypto trading bot.** TradeMate adds an independent Risk Engine that every order must pass, so a strategy can lose a trade but cannot blow up the account.
 
-> **Status: v0, research stage.** Spot, long-only, dry-run by default. No strategy in this repo is a proven edge, and nothing here promises profit. Most retail trading bots lose money. Use it to test ideas safely first.
+> **Status: v0, research stage.** Spot, long-only, dry-run by default. A local dashboard is included. No strategy in this repo is a proven edge, and nothing here promises profit. Most retail trading bots lose money. Use it to test ideas safely first.
 
 ## Why TradeMate
 
@@ -55,7 +55,46 @@ trademate-cli backtesting     --config config/config.dry-run.json --userdir user
 trademate-cli trade           --config config/config.dry-run.json --userdir user_data --strategy TradeMateTrend
 ```
 
-`trade` runs in dry-run mode (simulated money, real prices). The config contains no API keys. Do not trade live until a strategy passes backtest and at least four weeks of paper trading.
+`trade` runs in dry-run mode (simulated money, real prices). The config contains no API keys. Do not trade live until a strategy passes backtest and at least four weeks of paper trading. Live start is refused unless the checks in [Go live](#go-live) pass.
+
+## Dashboard
+
+TradeMate has its own dashboard. It talks to the bot's local REST API. The screen shows a paper or live badge, estimated balance, today's PnL, whitelist prices, open positions, orders, trade history, a candle chart, and the Risk Engine.
+
+One command, from the repo root (macOS or Linux, Node 20 or newer):
+
+```bash
+./scripts/run-dashboard.sh
+```
+
+That installs the UI dependencies if needed and serves http://127.0.0.1:5173. The dev server proxies `/api` to http://127.0.0.1:8080, so the browser does not need CORS.
+
+The bot has to be running with its API on that port. Copy `config/config.api.example.json` into the gitignored `config/config.local.json`, set a username, password, and `jwt_secret_key`, then:
+
+```bash
+trademate-cli trade \
+  --config config/config.dry-run.json \
+  --config config/config.local.json \
+  --userdir user_data \
+  --strategy TradeMateTrend
+```
+
+Sign in with that username and password. Leave the bot address blank. The badge reads **PAPER** while `dry_run` is true and **LIVE** only when the bot reports `dry_run: false`.
+
+`./scripts/serve-dashboard.sh` builds the UI and serves it at http://127.0.0.1:8088 with the same proxy. `npm run dev` and `npm run build` live in `dashboard/`.
+
+If you open the UI from a different origin than the proxy, add that origin to `api_server.CORS_origins` with no trailing slash:
+
+```json
+"CORS_origins": [
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+  "http://127.0.0.1:8088",
+  "http://localhost:8088"
+]
+```
+
+The risk panel reads `GET /api/v1/trademate/risk`, which TradeMate adds when the bot starts through `trademate-cli` or a TradeMate strategy. It reports capital deployed against the 50% cap, daily and weekly loss against their limits, and open positions against the cap. Start, pause (`stopbuy`), stop, force-exit, and the kill switch call the bot's own control endpoints. Force-exit and the kill switch ask for confirmation. The kill switch can market-exit every open position and then stop the bot.
 
 ## Writing a strategy
 
@@ -85,9 +124,56 @@ Sizing, exposure, halts and the reward-to-risk filter are applied for you.
 | Paper trading | 4+ weeks and 30+ trades, close to backtest results, zero rule breaches or duplicate orders |
 | Live, small | 10% of the allowed capital first, scale only after 4 clean weeks |
 
+## Go live
+
+Live trading is off unless you opt in. `config/config.dry-run.json` stays `dry_run: true`. Nothing in this repo contains an exchange key.
+
+1. Backtest `TradeMateTrend` (or your strategy) against the table above. A failed backtest stops here.
+2. Paper trade for at least four weeks and 30 trades. Watch it on the dashboard. The badge must say PAPER. There should be no risk-rule breaches and no duplicate orders.
+3. Create an exchange API key that can trade and cannot withdraw. Restrict it to your IP. Binance and Binance US are checked for withdrawal permission. Other exchanges are not; confirm that yourself.
+4. Copy `config/config.live.example.json` to `config/config.live.json`. That filename is gitignored. The example is Binance. Set `exchange.name` to another id the engine supports (for example `okx`, `kraken`, `bybit`, `kucoin`). OKX and KuCoin also need `exchange.password`.
+5. Put the key and secret in the environment or in gitignored `config/config.secrets.json` (see `config/config.secrets.example.json`). Do not commit them.
+
+   ```bash
+   export TRADEMATE_EXCHANGE_KEY="..."
+   export TRADEMATE_EXCHANGE_SECRET="..."
+   # optional, for exchanges that require it
+   export TRADEMATE_EXCHANGE_PASSWORD="..."
+   # optional override of exchange.name
+   export TRADEMATE_EXCHANGE="binance"
+   ```
+
+   `TRADEMATE_EXCHANGE_*` is copied to `FREQTRADE__EXCHANGE_*` for the process. A secrets file next to the config is passed as an extra `--config`. Environment variables win over the file. The file wins over empty placeholders in the example.
+6. Set `available_capital` and `trademate_risk.max_capital_quote` to a small quote amount. The example uses 500 USDT. New entries are sized against the smaller of equity and that cap. Live start also refuses limits looser than the defaults: 50% deployed, 2% daily, 4% weekly, 0.5% per trade, 1:3, 3 positions, 20% per asset.
+7. Set a real `api_server` password and `jwt_secret_key` in `config/config.local.json`. The example leaves the password empty on purpose.
+8. Check, without starting the bot:
+
+   ```bash
+   TRADEMATE_LIVE_CONFIRM=yes trademate-cli live-check \
+     --config config/config.live.json \
+     --strategy TradeMateTrend
+   ```
+
+   `TRADEMATE_LIVE_CONFIRM` must be the exact string `yes`.
+9. Start only after that command prints that the preflight passed. The example boots in `initial_state: stopped`, so it does not place orders until you press Start.
+
+   ```bash
+   TRADEMATE_LIVE_CONFIRM=yes trademate-cli trade \
+     --config config/config.live.json \
+     --config config/config.local.json \
+     --userdir user_data \
+     --strategy TradeMateTrend
+   ```
+
+   `trademate-cli trade` runs the same checks and exits before the engine starts if they fail. `--dry-run` still forces paper mode.
+10. Open the dashboard and confirm the badge says **LIVE**. Then press Start.
+11. Keep the kill switch in reach. It stops the bot and, if you leave the box checked, market-exits every open position.
+12. Scale only after four clean weeks, by editing the cap and restarting. Do not loosen the loss limits to get a trade through.
+
 ## Known limits
 
-- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect, Telegram setup, a custom dashboard.
+- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect, Telegram setup.
+- Live start is gated by `trademate-cli`. Starting the engine binary directly skips that gate. The strategy still blocks new live entries when the same checks fail.
 - Risk limits are read from the config at start-up, so editing the file and restarting changes them at once.
 - Equity is free stake currency plus open positions at market value. Exposure limits use cost basis for open positions.
 - In backtests, unrealized losses are valued at the last candle close.
@@ -99,11 +185,11 @@ Sizing, exposure, halts and the reward-to-risk filter are applied for you.
 1. Real-data backtests and walk-forward testing of the first strategies.
 2. Watchdog process and limit cooling-off.
 3. Paper trading for four weeks or more, then a small live trial.
-4. Dashboard and alerts, then performance monitoring per strategy.
+4. Alerts, then performance monitoring per strategy. The dashboard is in `dashboard/`.
 
 ## License
 
-No license has been chosen yet. TradeMate builds on a GPL-3.0 licensed open-source trading framework, so check the obligations before sharing or selling a modified version.
+No license has been chosen yet. TradeMate builds on [Freqtrade](https://www.freqtrade.io) (GPL-3.0). Check those obligations before sharing or selling a modified version. The dashboard does not use the Freqtrade name or logo.
 
 ## Disclaimer
 
