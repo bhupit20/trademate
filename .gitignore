@@ -8,3 +8,5 @@ user_data/trademate/
 user_data/*.sqlite*
 config/*.live.json
 .env
+*.sqlite
+user_data/backtest_results/
