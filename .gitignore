@@ -10,3 +10,4 @@ config/*.live.json
 .env
 *.sqlite
 user_data/backtest_results/
+*.sqlite-*
