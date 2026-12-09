@@ -9,6 +9,12 @@ export interface ShowConfig {
   max_open_trades?: number;
   runmode?: string;
   available_capital?: number | null;
+  market_status?: string;
+  market_label?: string;
+  market_data?: string;
+  placeholder_strategy?: boolean;
+  account_message?: string | null;
+  product?: string;
 }
 
 export interface BalanceCurrency {
@@ -62,6 +68,7 @@ export interface Trade {
   close_date?: string | null;
   exit_reason?: string | null;
   stop_loss_abs?: number | null;
+  product?: string;
   orders?: Order[];
   is_short?: boolean;
 }
@@ -142,4 +149,5 @@ export interface BotSnapshot {
   risk: RiskSnapshot | null;
   riskMissing: boolean;
   errors: string[];
+  orders?: Order[];
 }

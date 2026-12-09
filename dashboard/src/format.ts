@@ -1,21 +1,23 @@
 import type { Candle, Daily, ShowConfig } from "./types";
 
-export function formatNumber(value: number, digits = 2): string {
-  return new Intl.NumberFormat("en-US", {
+export function formatNumber(value: number, digits = 2, currency?: string): string {
+  return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(value);
 }
 
-export function formatPrice(value: number | null | undefined): string {
+export function formatPrice(value: number | null | undefined, currency?: string): string {
   if (value == null || !Number.isFinite(value)) return "—";
+  if (currency === "INR") return formatNumber(value, 2, "INR");
   const abs = Math.abs(value);
   const digits = abs >= 1000 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 4 : 6;
   return formatNumber(value, digits);
 }
 
-export function formatAmount(value: number | null | undefined): string {
+export function formatAmount(value: number | null | undefined, currency?: string): string {
   if (value == null || !Number.isFinite(value)) return "—";
+  if (currency === "INR") return formatNumber(value, Number.isInteger(value) ? 0 : 2, "INR");
   const abs = Math.abs(value);
   const digits = abs >= 1000 ? 2 : abs >= 1 ? 4 : 6;
   return formatNumber(value, digits);
@@ -30,7 +32,7 @@ export function formatSignedPct(ratio: number | null | undefined, digits = 2): s
 
 export function formatSignedMoney(value: number, currency: string, digits = 2): string {
   const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${formatNumber(Math.abs(value), digits)} ${currency}`;
+  return `${sign}${formatNumber(Math.abs(value), digits, currency)} ${currency}`;
 }
 
 export function pnlClass(value: number | null | undefined): string {

@@ -1,6 +1,7 @@
 import { useBot } from "../bot";
 import { Empty } from "../components";
 import { formatAmount, formatPrice } from "../format";
+import { useMarket } from "../market";
 import type { Order } from "../types";
 
 function openOrders(positions: { pair: string; orders?: Order[] }[]): Order[] {
@@ -18,13 +19,22 @@ function openOrders(positions: { pair: string; orders?: Order[] }[]): Order[] {
 
 export function Orders() {
   const { snapshot } = useBot();
-  const rows = openOrders(snapshot?.positions ?? []);
+  const { market } = useMarket();
+  const stake = snapshot?.balance?.stake || snapshot?.config?.stake_currency;
+  const rows = snapshot?.orders ?? openOrders(snapshot?.positions ?? []);
   return (
     <div className="page">
       <h1 className="page-title">Open orders</h1>
       <section className="card">
         {rows.length === 0 ? (
-          <Empty title="No open orders" body="Entry, exit, and stop orders show up here while they are working." />
+          <Empty
+            title="No open orders"
+            body={
+              market === "stocks"
+                ? "Working MIS and CNC orders show up here. Filled orders move to positions."
+                : "Entry, exit, and stop orders show up here while they are working."
+            }
+          />
         ) : (
           <table className="table">
             <thead>
@@ -46,9 +56,9 @@ export function Orders() {
                   <td>{order.pair}</td>
                   <td className={order.ft_is_entry ? "up" : "down"}>{order.ft_order_side || "—"}</td>
                   <td>{order.order_type || "—"}</td>
-                  <td className="num-right">{formatPrice(order.safe_price ?? order.price)}</td>
-                  <td className="num-right">{formatAmount(order.amount)}</td>
-                  <td className="num-right">{formatAmount(order.filled)}</td>
+                  <td className="num-right">{formatPrice(order.safe_price ?? order.price, stake)}</td>
+                  <td className="num-right">{formatAmount(order.amount, stake)}</td>
+                  <td className="num-right">{formatAmount(order.filled, stake)}</td>
                   <td>{order.status || "open"}</td>
                 </tr>
               ))}

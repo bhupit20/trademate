@@ -8,6 +8,7 @@ import { BrowserRouter } from "react-router-dom";
 
 import { App } from "./App";
 import { AuthProvider } from "./auth";
+import { MarketProvider } from "./market";
 import "./styles.css";
 
 const root = document.getElementById("root");
@@ -16,9 +17,11 @@ if (!root) throw new Error("Root element is missing");
 createRoot(root).render(
   <StrictMode>
     <BrowserRouter>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
+      <MarketProvider>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </MarketProvider>
     </BrowserRouter>
   </StrictMode>,
 );

@@ -149,6 +149,10 @@ def _print_report(report: PreflightReport, *, passed_label: str) -> None:
 def main(argv: list[str] | None = None) -> None:
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "stocks":
+        from .stocks.cli import main as stocks_main
+
+        raise SystemExit(stocks_main(argv[1:]))
     from .risk_api import install_api_extension
 
     install_api_extension()

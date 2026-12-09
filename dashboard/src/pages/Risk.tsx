@@ -1,6 +1,7 @@
 import { useBot } from "../bot";
 import { Empty } from "../components";
 import { formatNumber, formatSignedPct } from "../format";
+import { useMarket } from "../market";
 import type { RiskSnapshot } from "../types";
 
 function Meter({
@@ -43,7 +44,7 @@ function meters(risk: RiskSnapshot, stake: string) {
   return [
     {
       label: "Capital deployed",
-      value: room == null ? "—" : `${formatNumber(risk.deployed, 2)} / ${formatNumber(room, 2)} ${stake}`,
+      value: room == null ? "—" : `${formatNumber(risk.deployed, 2, stake)} / ${formatNumber(room, 2, stake)} ${stake}`,
       detail: capPct == null ? "Deployment cap is not set." : `Cap is ${formatSignedPct(capPct).replace("+", "")} of sizing equity.`,
       ratio: deployedRatio,
     },
@@ -80,8 +81,23 @@ function meters(risk: RiskSnapshot, stake: string) {
 
 export function Risk() {
   const { snapshot } = useBot();
+  const { market } = useMarket();
   const risk = snapshot?.risk ?? null;
-  const stake = risk?.stake_currency || snapshot?.balance?.stake || snapshot?.config?.stake_currency || "USDT";
+  const stake = risk?.stake_currency || snapshot?.balance?.stake || snapshot?.config?.stake_currency || (market === "stocks" ? "INR" : "USDT");
+
+  if (market === "stocks" && !snapshot?.config && !risk) {
+    return (
+      <div className="page">
+        <h1 className="page-title">Risk</h1>
+        <section className="card">
+          <Empty
+            title="Stock engine is not running"
+            body="Start it with trademate-cli stocks paper. The same 50% cap, 2% daily halt, 4% weekly halt, and 0.5% per trade apply in INR."
+          />
+        </section>
+      </div>
+    );
+  }
 
   if (snapshot?.riskMissing) {
     return (
@@ -90,7 +106,11 @@ export function Risk() {
         <section className="card">
           <Empty
             title="Risk status is not published"
-            body="Restart the bot with trademate-cli so the risk route is loaded. Limits stay in the config until then."
+            body={
+              snapshot?.config?.stake_currency === "INR"
+                ? "Start the stock engine with trademate-cli stocks paper so this panel can read the Risk Engine."
+                : "Restart the bot with trademate-cli so the risk route is loaded. Limits stay in the config until then."
+            }
           />
         </section>
       </div>
@@ -133,8 +153,8 @@ export function Risk() {
             ["Per asset", risk.max_asset_exposure_pct == null ? "—" : formatSignedPct(risk.max_asset_exposure_pct).replace("+", "")],
             ["Risk per trade", risk.risk_per_trade_pct == null ? "—" : formatSignedPct(risk.risk_per_trade_pct).replace("+", "")],
             ["Minimum reward : risk", risk.min_reward_risk == null ? "—" : `1 : ${risk.min_reward_risk}`],
-            ["Daily budget left", risk.remaining_daily_budget == null ? "—" : `${formatNumber(risk.remaining_daily_budget, 2)} ${stake}`],
-            ["Capital cap", risk.max_capital_quote == null ? "Not set" : `${formatNumber(risk.max_capital_quote, 2)} ${stake}`],
+            ["Daily budget left", risk.remaining_daily_budget == null ? "—" : `${formatNumber(risk.remaining_daily_budget, 2, stake)} ${stake}`],
+            ["Capital cap", risk.max_capital_quote == null ? "Not set" : `${formatNumber(risk.max_capital_quote, 2, stake)} ${stake}`],
             ["Day baseline", risk.day_key || "—"],
             ["Week baseline", risk.week_key || "—"],
           ].map(([label, value]) => (

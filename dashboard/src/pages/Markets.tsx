@@ -4,15 +4,18 @@ import { useAuth } from "../auth";
 import { useBot } from "../bot";
 import { CandleChart, Empty } from "../components";
 import { coinColor, formatPrice, formatSignedPct, parseCandles, pnlClass, splitPair } from "../format";
+import { useMarket } from "../market";
 import type { Candle } from "../types";
 
 const FRAMES = ["15m", "1h", "4h", "1d"];
 
 export function Markets() {
   const { client } = useAuth();
+  const { market } = useMarket();
   const { snapshot, quotes } = useBot();
+  const stake = snapshot?.balance?.stake || snapshot?.config?.stake_currency || (market === "stocks" ? "INR" : "USDT");
   const pairs = snapshot?.whitelist?.length ? snapshot.whitelist : quotes.map((quote) => quote.pair);
-  const [pair, setPair] = useState(pairs[0] || "BTC/USDT");
+  const [pair, setPair] = useState(pairs[0] || "");
   const [timeframe, setTimeframe] = useState(snapshot?.config?.timeframe || "4h");
   const [candles, setCandles] = useState<Candle[]>([]);
   const [failed, setFailed] = useState(false);
@@ -22,6 +25,7 @@ export function Markets() {
   }, [pairs, pair]);
 
   useEffect(() => {
+    if (!pair || !pairs.length) return;
     let stop = false;
     const load = async () => {
       try {
@@ -45,9 +49,27 @@ export function Markets() {
       stop = true;
       window.clearInterval(timer);
     };
-  }, [client, pair, timeframe]);
+  }, [client, pair, timeframe, pairs.length]);
 
   const selected = quotes.find((quote) => quote.pair === pair);
+
+  if (!pairs.length) {
+    return (
+      <div className="page">
+        <h1 className="page-title">Markets</h1>
+        <section className="card">
+          <Empty
+            title={market === "stocks" ? "No stocks to chart" : "No markets yet"}
+            body={
+              market === "stocks"
+                ? "Start the stock engine with trademate-cli stocks paper. Candles load after an Upstox token is available."
+                : "The bot has not published a whitelist."
+            }
+          />
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="page">
@@ -63,7 +85,7 @@ export function Markets() {
               <small className={pnlClass(selected?.change)}>{formatSignedPct(selected?.change ?? null)} 24h</small>
             </span>
           </div>
-          <div className="chart-price">{formatPrice(selected?.price ?? candles[candles.length - 1]?.close)}</div>
+          <div className="chart-price">{formatPrice(selected?.price ?? candles[candles.length - 1]?.close, stake)}</div>
         </div>
         <div className="chip-row">
           {pairs.map((item) => (
@@ -87,7 +109,7 @@ export function Markets() {
         {failed && candles.length === 0 ? (
           <Empty title="No candles for this timeframe" body="The bot only publishes candles it has loaded. Try the strategy timeframe." />
         ) : (
-          <CandleChart candles={candles} />
+          <CandleChart candles={candles} currency={stake} />
         )}
       </section>
     </div>

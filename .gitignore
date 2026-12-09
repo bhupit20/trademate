@@ -14,5 +14,7 @@ user_data/backtest_results/
 config/config.local.json
 config/config.secrets.json
 config/dashboard-login.txt
+config/upstox_token.json
+config/stocks-api-login.txt
 dashboard/node_modules/
 dashboard/dist/

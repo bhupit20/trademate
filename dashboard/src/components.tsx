@@ -148,7 +148,7 @@ function niceTime(ms: number): string {
   return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export function CandleChart({ candles }: { candles: Candle[] }) {
+export function CandleChart({ candles, currency }: { candles: Candle[]; currency?: string }) {
   if (candles.length === 0) {
     return (
       <Empty
@@ -185,7 +185,7 @@ export function CandleChart({ candles }: { candles: Candle[] }) {
         <g key={tick}>
           <line x1={padL} x2={width - padR} y1={y(tick)} y2={y(tick)} className="grid-line" />
           <text x={width - padR + 8} y={y(tick) + 4} className="axis-text">
-            {formatPrice(tick)}
+            {formatPrice(tick, currency)}
           </text>
         </g>
       ))}

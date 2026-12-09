@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from trademate.dashboard_server import proxy_request, safe_static_path, serve
+from trademate.dashboard_server import proxy_request, route_proxy, safe_static_path, serve
 
 
 def test_static_path_stays_inside_dist(tmp_path):
@@ -52,3 +52,16 @@ def test_proxy_forwards_the_bot_response():
         thread.join(timeout=3)
     assert status == 200
     assert json.loads(body)["status"] == "pong"
+
+
+def test_stocks_proxy_rewrites_to_the_stock_api():
+    upstream, path = route_proxy(
+        "/stocks-api/api/v1/show_config?dry=1",
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1:8081",
+    )
+    assert upstream == "http://127.0.0.1:8081"
+    assert path == "/api/v1/show_config?dry=1"
+    crypto, crypto_path = route_proxy("/api/v1/ping", "http://127.0.0.1:8080", "http://127.0.0.1:8081")
+    assert crypto == "http://127.0.0.1:8080"
+    assert crypto_path == "/api/v1/ping"

@@ -5,6 +5,7 @@ import { useAuth } from "./auth";
 import { useBot } from "./bot";
 import { Dialog, Icon, Mark, ModeBadge } from "./components";
 import { isLive, normalizeState, titleCase } from "./format";
+import { MarketSwitch, useMarket } from "./market";
 import type { Trade } from "./types";
 
 export interface PageControls {
@@ -91,6 +92,7 @@ function SideItem({ item }: { item: NavItem }) {
 
 export function Shell() {
   const { logout } = useAuth();
+  const { market } = useMarket();
   const bot = useBot();
   const snapshot = bot.snapshot;
   const live = isLive(snapshot?.config?.dry_run, snapshot?.risk?.dry_run);
@@ -107,13 +109,14 @@ export function Shell() {
   };
 
   return (
-    <div className="app">
+    <div className="app" data-market={market}>
       <header className="topnav">
         <div className="topnav-left">
           <NavLink to="/" className="brand" end>
             <Mark />
             <span>TradeMate</span>
           </NavLink>
+          <MarketSwitch />
           <nav className="top-links">
             <NavLink to="/" end className={({ isActive }) => (isActive ? "top-link active" : "top-link")}>
               Dashboard
@@ -130,6 +133,11 @@ export function Shell() {
           </nav>
         </div>
         <div className="topnav-right">
+          {market === "stocks" ? (
+            <span className={`mkt mkt-${snapshot?.config?.market_status || "closed"}`}>
+              {snapshot?.config?.market_label || "Market closed"}
+            </span>
+          ) : null}
           <ModeBadge live={live} />
           <span className={`state-pill state-${state}`}>{stateLabel}</span>
           {state === "running" ? null : (
@@ -165,6 +173,11 @@ export function Shell() {
           </nav>
         </aside>
         <main className="main">
+          {snapshot?.config?.account_message ? (
+            <div className="banner warn" role="status">
+              {snapshot.config.account_message}
+            </div>
+          ) : null}
           {bot.actionError ? (
             <div className="banner" role="alert">
               <span>{bot.actionError}</span>
@@ -176,8 +189,9 @@ export function Shell() {
           {snapshot?.errors.length ? <div className="banner warn">{snapshot.errors[0]}</div> : null}
           <Outlet context={controls} />
           <footer className="page-foot">
-            {titleCase(snapshot?.config?.exchange)} · {snapshot?.config?.timeframe || "—"} ·{" "}
-            {live ? "Live orders can be sent" : "Paper mode — no real orders"}
+            {market === "stocks"
+              ? `Upstox · NSE cash · ${snapshot?.config?.market_label || "Market closed"} · ${live ? "Live orders can be sent" : "Paper mode — no real orders"}`
+              : `${titleCase(snapshot?.config?.exchange)} · ${snapshot?.config?.timeframe || "—"} · ${live ? "Live orders can be sent" : "Paper mode — no real orders"}`}
           </footer>
         </main>
       </div>

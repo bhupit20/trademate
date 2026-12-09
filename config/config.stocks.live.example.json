@@ -1,0 +1,43 @@
+{
+  "dry_run": false,
+  "stake_currency": "INR",
+  "starting_capital": 100000,
+  "exchange": "upstox",
+  "timeframe": "15m",
+  "strategy": "TradeMateStockTrend",
+  "product": "MIS",
+  "initial_state": "stopped",
+  "watchlist": ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK"],
+  "state_dir": "user_data/trademate/stocks",
+  "instruments_file": "config/instruments.nse.json",
+  "token_file": "config/upstox_token.json",
+  "max_stop_pct": 0.1,
+  "slippage_rate": 0.0005,
+  "redirect_uri": "http://127.0.0.1:8082/callback",
+  "market": {
+    "preopen": "09:00",
+    "open": "09:15",
+    "close": "15:30",
+    "mis_square_off": "15:15",
+    "holidays_file": "config/nse_holidays.json"
+  },
+  "trademate_risk": {
+    "max_deployed_pct": 0.5,
+    "max_daily_loss_pct": 0.02,
+    "max_weekly_loss_pct": 0.04,
+    "risk_per_trade_pct": 0.005,
+    "min_reward_risk": 3.0,
+    "max_open_positions": 3,
+    "max_asset_exposure_pct": 0.2,
+    "fee_rate": 0.001,
+    "slippage_rate": 0.0005,
+    "max_capital_quote": 100000
+  },
+  "api_server": {
+    "listen_ip": "127.0.0.1",
+    "listen_port": 8081,
+    "username": "trademate",
+    "password": "",
+    "jwt_secret_key": ""
+  }
+}

@@ -1,0 +1,268 @@
+"""Stock engine loop. Every entry goes through the shared Risk Engine.
+
+Paper mode simulates fills from prices the market object supplies. It does
+not ask Upstox for funds, positions, or orders. Live mode is constructed only
+after preflight has seen a successful account call.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from trademate.risk_engine import RiskEngine
+
+from .calendar import IST, MarketCalendar, Session
+from .config import StocksConfig
+from .ledger import MarketClosed, OrderRequest, PaperLedger
+from .strategy import Candle, Proposal, TrendStrategy
+
+_EPS = 1e-12
+
+
+def approve_entry(
+    risk: RiskEngine,
+    pair: str,
+    entry: float,
+    stop: float,
+    target: float,
+    open_positions: dict[str, float],
+    max_stop_pct: float,
+) -> tuple[int, str | None]:
+    """Return a whole-share quantity, or a rejection reason."""
+    if not (0 < stop < entry < target):
+        return 0, "invalid levels"
+    if (entry - stop) / entry > max_stop_pct + _EPS:
+        return 0, f"stop is more than {max_stop_pct:.0%} away"
+    decision = risk.evaluate_entry(pair, entry, stop, target, open_positions)
+    if not decision.allowed:
+        return 0, "; ".join(decision.reasons)
+    quantity = int(math.floor(decision.quantity + 1e-9))
+    while quantity > 0 and quantity * entry > decision.notional * 1.01:
+        quantity -= 1
+    if quantity < 1:
+        return 0, "position too small for a whole share"
+    return quantity, None
+
+
+class StockEngine:
+    def __init__(
+        self,
+        config: StocksConfig,
+        account: PaperLedger,
+        market,
+        calendar: MarketCalendar,
+        risk: RiskEngine,
+        strategy: TrendStrategy | None = None,
+        *,
+        account_message: str = "",
+        token_source: str = "",
+        token_extended: bool | None = None,
+        risk_path: Path | None = None,
+    ) -> None:
+        self.config = config
+        self.account = account
+        self.market = market
+        self.calendar = calendar
+        self.risk = risk
+        self.strategy = strategy or TrendStrategy(
+            fast=config.fast_ema,
+            slow=config.slow_ema,
+            max_stop_pct=config.max_stop_pct,
+        )
+        self.account_message = account_message
+        self.token_source = token_source
+        self.token_extended = token_extended
+        self.risk_path = risk_path
+        self.state = config.initial_state
+        self.prices: dict[str, float] = {}
+        self.market_data = "offline"
+        self.last_error = ""
+        self.last_reject = ""
+        self.session = calendar.status(datetime.now(IST))
+        self.lock = threading.RLock()
+
+    def start(self) -> None:
+        with self.lock:
+            self.state = "running"
+
+    def pause(self) -> None:
+        with self.lock:
+            self.state = "paused"
+
+    def stop(self) -> None:
+        with self.lock:
+            self.state = "stopped"
+
+    def step(self, now: datetime) -> None:
+        with self.lock:
+            self._step(now)
+
+    def force_exit(self, trade_id: str, now: datetime) -> str | None:
+        with self.lock:
+            session = self.calendar.status(now)
+            self.session = session
+            if session.phase != "regular":
+                return "Market is closed. NSE cash trades 09:15–15:30 IST."
+            self._refresh_prices()
+            wanted = str(trade_id)
+            positions = self.account.positions_list()
+            if wanted == "all":
+                symbols = [pos.symbol for pos in positions]
+            else:
+                symbols = [pos.symbol for pos in positions if str(pos.trade_id) == wanted]
+            if not symbols:
+                return "That position is not open."
+            for symbol in symbols:
+                mark = self.prices.get(symbol)
+                if mark is None:
+                    return f"No price for {symbol}."
+                self.account.close_symbol(symbol, mark, now, "force_exit")
+            return None
+
+    def _step(self, now: datetime) -> None:
+        session = self.calendar.status(now)
+        self.session = session
+        self._refresh_prices()
+        self._mark_risk(now)
+        if session.phase in {"closed", "holiday"}:
+            return
+        if session.phase == "preopen":
+            return
+        try:
+            self.account.fill_resting(self.prices, now)
+            if session.square_off_mis:
+                self._flatten(product="MIS", now=now, reason="mis_square_off")
+            if self.risk.halted:
+                self._flatten(product=None, now=now, reason="risk_halt")
+                return
+            if self.state == "stopped":
+                return
+            self._manage_exits(now)
+            if self.state != "running":
+                return
+            if session.square_off_mis and self.config.product == "MIS":
+                return
+            self._entries(now, session)
+        except Exception as exc:
+            from .upstox import UpstoxError
+
+            if isinstance(exc, UpstoxError) and exc.static_ip_blocked:
+                self.account_message = str(exc)
+            self.last_error = str(exc)
+
+    def _refresh_prices(self) -> None:
+        from .upstox import UpstoxError
+
+        try:
+            got = self.market.ltp_symbols(list(self.config.watchlist))
+        except UpstoxError as exc:
+            if exc.static_ip_blocked:
+                self.account_message = str(exc)
+            self.market_data = "offline"
+            self.last_error = str(exc)
+            return
+        except Exception as exc:
+            self.market_data = "offline"
+            self.last_error = str(exc)
+            return
+        if got:
+            self.prices.update(got)
+            self.market_data = "live"
+            if not self.account_message:
+                self.last_error = ""
+        elif not self.prices:
+            self.market_data = "offline"
+
+    def _mark_risk(self, now: datetime) -> None:
+        equity = self.account.equity(self.prices)
+        if equity <= 0:
+            self.last_error = "Equity is not positive, so the Risk Engine was not updated."
+            return
+        self.risk.update_equity(equity, now)
+        if self.risk_path is not None:
+            self.risk.save(self.risk_path)
+
+    def _flatten(self, product: str | None, now: datetime, reason: str) -> None:
+        for pos in list(self.account.positions_list()):
+            if product is not None and pos.product != product:
+                continue
+            mark = self.prices.get(pos.symbol)
+            if mark is None:
+                self.last_error = f"No price to exit {pos.symbol}."
+                continue
+            self.account.close_symbol(pos.symbol, mark, now, reason)
+
+    def _manage_exits(self, now: datetime) -> None:
+        for pos in list(self.account.positions_list()):
+            mark = self.prices.get(pos.symbol)
+            if mark is None:
+                continue
+            if pos.stop is not None and mark <= pos.stop:
+                self.account.close_symbol(pos.symbol, mark, now, "stop")
+            elif pos.target is not None and mark >= pos.target:
+                self.account.close_symbol(pos.symbol, mark, now, "target")
+
+    def _entries(self, now: datetime, session: Session) -> None:
+        open_positions = self.account.notionals()
+        busy = self.account.open_order_symbols()
+        held = {pos.symbol for pos in self.account.positions_list()}
+        for symbol in self.config.watchlist:
+            if symbol in held or symbol in busy or f"{symbol}/INR" in open_positions:
+                continue
+            price = self.prices.get(symbol)
+            if price is None or price <= 0:
+                continue
+            try:
+                candles: list[Candle] = self.market.candles(symbol, self.config.timeframe, 200)
+            except Exception:
+                candles = []
+            proposal = self.strategy.proposal(symbol, candles, price)
+            if proposal is None:
+                continue
+            self._enter(symbol, price, proposal, now, session, open_positions)
+
+    def _enter(
+        self,
+        symbol: str,
+        price: float,
+        proposal: Proposal,
+        now: datetime,
+        session: Session,
+        open_positions: dict[str, float],
+    ) -> None:
+        fill = price * (1 + self.config.slippage_rate)
+        quantity, reason = approve_entry(
+            self.risk,
+            f"{symbol}/INR",
+            fill,
+            proposal.stop,
+            proposal.target,
+            open_positions,
+            self.config.max_stop_pct,
+        )
+        if reason or quantity < 1:
+            self.last_reject = f"{symbol}: {reason or 'rejected'}"
+            return
+        try:
+            self.account.submit(
+                OrderRequest(
+                    symbol=symbol,
+                    side="BUY",
+                    product=self.config.product,
+                    order_type="MARKET",
+                    quantity=quantity,
+                    stop=proposal.stop,
+                    target=proposal.target,
+                ),
+                session.phase,
+                now,
+                price,
+            )
+        except (MarketClosed, ValueError) as exc:
+            self.last_reject = f"{symbol}: {exc}"
+            return
+        self.last_reject = ""
+        open_positions[f"{symbol}/INR"] = fill * quantity
