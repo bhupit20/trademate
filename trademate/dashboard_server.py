@@ -66,6 +66,23 @@ def safe_static_path(root: Path, url_path: str) -> Path | None:
     return None
 
 
+def route_proxy(path: str, crypto_upstream: str, stocks_upstream: str) -> tuple[str, str]:
+    """Send ``/stocks-api`` to the stock engine and ``/api`` to the crypto bot.
+
+    The browser calls ``/stocks-api/api/v1/...``. Stripping the ``/stocks-api``
+    prefix leaves ``/api/v1/...`` for the stock process.
+    """
+    base, _, query = path.partition("?")
+    if base == "/stocks-api" or base.startswith("/stocks-api/"):
+        rewritten = base[len("/stocks-api") :] or "/"
+        if not rewritten.startswith("/"):
+            rewritten = "/" + rewritten
+        if query:
+            rewritten = f"{rewritten}?{query}"
+        return stocks_upstream, rewritten
+    return crypto_upstream, path
+
+
 def proxy_request(
     upstream: str,
     method: str,
@@ -99,7 +116,7 @@ def proxy_request(
     return status, kept, payload
 
 
-def make_handler(dist: Path, upstream: str):
+def make_handler(dist: Path, upstream: str, stocks_upstream: str = "http://127.0.0.1:8081"):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -126,9 +143,10 @@ def make_handler(dist: Path, upstream: str):
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length) if length else None
             headers = {key: value for key, value in self.headers.items()}
+            target, proxied = route_proxy(self.path, upstream, stocks_upstream)
             try:
                 status, response_headers, payload = proxy_request(
-                    upstream, self.command, self.path, headers, body
+                    target, self.command, proxied, headers, body
                 )
             except Exception as exc:
                 message = f"Bot API is not reachable: {exc}".encode()
@@ -149,7 +167,7 @@ def make_handler(dist: Path, upstream: str):
 
         def _dispatch(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path == "/api" or path.startswith("/api/"):
+            if path == "/api" or path.startswith("/api/") or path == "/stocks-api" or path.startswith("/stocks-api/"):
                 self._serve_proxy()
             else:
                 self._serve_static()
@@ -164,10 +182,16 @@ def make_handler(dist: Path, upstream: str):
     return Handler
 
 
-def serve(dist: Path, upstream: str, host: str = "127.0.0.1", port: int = 8088) -> None:
+def serve(
+    dist: Path,
+    upstream: str,
+    host: str = "127.0.0.1",
+    port: int = 8088,
+    stocks_upstream: str = "http://127.0.0.1:8081",
+) -> None:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("The dashboard server only binds to loopback.")
-    httpd = ThreadingHTTPServer((host, port), make_handler(dist, upstream))
+    httpd = ThreadingHTTPServer((host, port), make_handler(dist, upstream, stocks_upstream))
     print(f"TradeMate dashboard at http://{host}:{port}  (bot API {upstream})")
     try:
         httpd.serve_forever()
@@ -185,7 +209,8 @@ def main() -> None:
     host = "127.0.0.1"
     port = int(os.environ.get("TRADEMATE_DASHBOARD_PORT", "8088"))
     upstream = os.environ.get("TRADEMATE_API_UPSTREAM", "http://127.0.0.1:8080")
-    serve(dist, upstream, host, port)
+    stocks = os.environ.get("TRADEMATE_STOCKS_API_UPSTREAM", "http://127.0.0.1:8081")
+    serve(dist, upstream, host, port, stocks)
 
 
 if __name__ == "__main__":

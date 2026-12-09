@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { ApiError } from "./api";
 import { useAuth } from "./auth";
 import { changeOver, parseCandles, splitPair } from "./format";
-import type { Balance, BotSnapshot, Daily, Quote, RiskSnapshot, ShowConfig, Trade, Whitelist } from "./types";
+import { useMarket } from "./market";
+import type { Balance, BotSnapshot, Daily, Order, Quote, RiskSnapshot, ShowConfig, Trade, Whitelist } from "./types";
 
 interface BotValue {
   snapshot: BotSnapshot | null;
@@ -54,6 +55,7 @@ async function settle<T>(promise: Promise<T>): Promise<{ ok: true; value: T } | 
 
 export function BotProvider({ children }: { children: ReactNode }) {
   const { client } = useAuth();
+  const { market } = useMarket();
   const [snapshot, setSnapshot] = useState<BotSnapshot | null>(null);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,7 +63,11 @@ export function BotProvider({ children }: { children: ReactNode }) {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const [config, balance, status, trades, daily, whitelist, risk] = await Promise.all([
+    const ordersCall =
+      market === "stocks"
+        ? settle(client.get<{ orders?: Order[] }>("/api/v1/orders"))
+        : Promise.resolve({ ok: false as const, error: new ApiError(0, "") });
+    const [config, balance, status, trades, daily, whitelist, risk, orders] = await Promise.all([
       settle(client.get<ShowConfig>("/api/v1/show_config")),
       settle(client.get<Balance>("/api/v1/balance")),
       settle(client.get<unknown>("/api/v1/status")),
@@ -69,6 +75,7 @@ export function BotProvider({ children }: { children: ReactNode }) {
       settle(client.get<Daily>("/api/v1/daily?timescale=30")),
       settle(client.get<Whitelist>("/api/v1/whitelist")),
       settle(client.get<RiskSnapshot>("/api/v1/trademate/risk")),
+      ordersCall,
     ]);
     const errors: string[] = [];
     if (!config.ok) errors.push(config.error.message);
@@ -84,8 +91,9 @@ export function BotProvider({ children }: { children: ReactNode }) {
       risk: risk.ok ? risk.value : null,
       riskMissing,
       errors,
+      orders: orders.ok ? orders.value.orders ?? [] : undefined,
     });
-  }, [client]);
+  }, [client, market]);
 
   const loadQuotes = useCallback(
     async (pairs: string[], timeframe: string) => {
@@ -118,12 +126,25 @@ export function BotProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    setQuotes([]);
+  }, [market]);
+
+  useEffect(() => {
     let stop = false;
     const tick = async () => {
       try {
         await refresh();
       } catch {
-        if (!stop) setSnapshot({ ...EMPTY, errors: ["Cannot reach the bot."] });
+        if (!stop) {
+          setSnapshot({
+            ...EMPTY,
+            errors: [
+              market === "stocks"
+                ? "Cannot reach the stock engine. Start it with trademate-cli stocks paper."
+                : "Cannot reach the bot.",
+            ],
+          });
+        }
       } finally {
         if (!stop) setLoading(false);
       }
@@ -134,13 +155,15 @@ export function BotProvider({ children }: { children: ReactNode }) {
       stop = true;
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresh, market]);
 
   useEffect(() => {
     const pairs = snapshot?.whitelist?.length
       ? snapshot.whitelist
       : snapshot?.whitelist === null
-        ? ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
+        ? market === "stocks"
+          ? []
+          : ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
         : [];
     if (!pairs.length) {
       setQuotes([]);
@@ -157,7 +180,7 @@ export function BotProvider({ children }: { children: ReactNode }) {
       stop = true;
       window.clearInterval(timer);
     };
-  }, [snapshot?.whitelist, snapshot?.config?.timeframe, loadQuotes]);
+  }, [snapshot?.whitelist, snapshot?.config?.timeframe, loadQuotes, market]);
 
   const run = useCallback(
     async (action: () => Promise<void>) => {

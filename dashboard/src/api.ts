@@ -1,5 +1,5 @@
-const ACCESS = "trademate.access";
-const REFRESH = "trademate.refresh";
+const ACCESS_SUFFIX = ".access";
+const REFRESH_SUFFIX = ".refresh";
 
 export class ApiError extends Error {
   status: number;
@@ -33,13 +33,30 @@ async function readError(response: Response): Promise<string> {
 
 export class ApiClient {
   base: string;
+  storagePrefix: string;
   access: string | null;
   refreshToken: string | null;
 
-  constructor(base: string) {
+  constructor(base: string, storagePrefix = "trademate") {
     this.base = base.replace(/\/$/, "");
-    this.access = sessionStorage.getItem(ACCESS);
-    this.refreshToken = sessionStorage.getItem(REFRESH);
+    this.storagePrefix = storagePrefix;
+    this.access = sessionStorage.getItem(this.accessKey);
+    this.refreshToken = sessionStorage.getItem(this.refreshKey);
+  }
+
+  private get accessKey(): string {
+    return `${this.storagePrefix}${ACCESS_SUFFIX}`;
+  }
+
+  private get refreshKey(): string {
+    return `${this.storagePrefix}${REFRESH_SUFFIX}`;
+  }
+
+  rebind(base: string, storagePrefix: string): void {
+    this.base = base.replace(/\/$/, "");
+    this.storagePrefix = storagePrefix;
+    this.access = sessionStorage.getItem(this.accessKey);
+    this.refreshToken = sessionStorage.getItem(this.refreshKey);
   }
 
   url(path: string): string {
@@ -49,16 +66,16 @@ export class ApiClient {
   clear(): void {
     this.access = null;
     this.refreshToken = null;
-    sessionStorage.removeItem(ACCESS);
-    sessionStorage.removeItem(REFRESH);
+    sessionStorage.removeItem(this.accessKey);
+    sessionStorage.removeItem(this.refreshKey);
   }
 
   store(access: string, refresh?: string): void {
     this.access = access;
-    sessionStorage.setItem(ACCESS, access);
+    sessionStorage.setItem(this.accessKey, access);
     if (refresh) {
       this.refreshToken = refresh;
-      sessionStorage.setItem(REFRESH, refresh);
+      sessionStorage.setItem(this.refreshKey, refresh);
     }
   }
 
@@ -70,10 +87,7 @@ export class ApiClient {
         headers: { Authorization: `Basic ${basic(username, password)}` },
       });
     } catch {
-      throw new ApiError(
-        0,
-        "Cannot reach the bot. Start it on this machine, or set the bot address. If this page and the bot are on different ports, proxy /api or add this origin to api_server.CORS_origins.",
-      );
+      throw new ApiError(0, unreachable(this.base, true));
     }
     if (response.status === 401) throw new ApiError(401, "Incorrect username or password.");
     if (!response.ok) throw new ApiError(response.status, "The bot refused the sign-in.");
@@ -105,7 +119,7 @@ export class ApiClient {
     try {
       response = await fetch(this.url(path), { ...init, headers });
     } catch {
-      throw new ApiError(0, "Cannot reach the bot. Start it on this machine and refresh.");
+      throw new ApiError(0, unreachable(this.base, false));
     }
     if (response.status === 401 && retry && this.refreshToken && !path.includes("/token/")) {
       const refreshed = await this.refresh();
@@ -130,4 +144,14 @@ export class ApiClient {
     const text = await response.text();
     return (text ? JSON.parse(text) : {}) as T;
   }
+}
+
+function unreachable(base: string, signingIn: boolean): string {
+  if (base.includes("stocks-api") || base.includes(":8081")) {
+    return "Cannot reach the stock engine. Start it with trademate-cli stocks paper. This page proxies /stocks-api to 127.0.0.1:8081.";
+  }
+  if (signingIn) {
+    return "Cannot reach the bot. Start it on this machine, or set the bot address. If this page and the bot are on different ports, proxy /api or add this origin to api_server.CORS_origins.";
+  }
+  return "Cannot reach the bot. Start it on this machine and refresh.";
 }

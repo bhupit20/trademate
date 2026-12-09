@@ -4,6 +4,7 @@ import { useOutletContext } from "react-router-dom";
 import { useBot } from "../bot";
 import { Empty, Mark, ModeBadge } from "../components";
 import { botName, coinColor, formatNumber, formatPrice, formatSignedMoney, formatSignedPct, isLive, pnlClass, splitPair, titleCase, todayPnl } from "../format";
+import { useMarket } from "../market";
 import type { PageControls } from "../shell";
 import type { Quote } from "../types";
 
@@ -18,6 +19,7 @@ function held(pair: string, quotesReady: boolean, positions: { pair: string }[],
 
 export function Overview() {
   const { snapshot, quotes, busy, pause } = useBot();
+  const { market } = useMarket();
   const { askStop, askKill } = useOutletContext<PageControls>();
   const [tab, setTab] = useState<Tab>("whitelist");
   const config = snapshot?.config ?? null;
@@ -32,9 +34,11 @@ export function Overview() {
   const balances = balance?.currencies ?? [];
 
   const rows = useMemo(() => {
+    const fallbackPairs =
+      market === "stocks" ? (snapshot?.whitelist ?? []) : (snapshot?.whitelist ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT"]);
     const source = quotes.length
       ? quotes
-      : (snapshot?.whitelist ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT"]).map((pair) => {
+      : fallbackPairs.map((pair) => {
           const parts = splitPair(pair);
           return { pair, base: parts.base, quote: parts.quote, price: null, change: null } satisfies Quote;
         });
@@ -46,7 +50,7 @@ export function Overview() {
       return [...source].sort((a, b) => Math.abs(b.change ?? -1) - Math.abs(a.change ?? -1));
     }
     return source;
-  }, [quotes, snapshot?.whitelist, tab, positions, balances]);
+  }, [quotes, snapshot?.whitelist, tab, positions, balances, market]);
 
   return (
     <div className="page">
@@ -56,7 +60,8 @@ export function Overview() {
           <h1>
             {botName(config)} <ModeBadge live={live} />
           </h1>
-          <span className="chip">Spot · long only</span>
+          <span className="chip">{market === "stocks" ? "NSE cash · long only" : "Spot · long only"}</span>
+          {config?.placeholder_strategy ? <span className="chip">Placeholder strategy</span> : null}
         </div>
         <div className="identity-stats">
           <div className="stat">
@@ -82,7 +87,7 @@ export function Overview() {
         <div>
           <div className="value-label">Est. Total Value</div>
           <div className="value-amount">
-            {total == null ? "—" : formatNumber(total, 2)}
+            {total == null ? "—" : formatNumber(total, 2, stake)}
             <span className="value-ccy">{stake}</span>
           </div>
           {showFiat ? (
@@ -128,13 +133,23 @@ export function Overview() {
             </button>
           ))}
         </div>
+        {config?.market_data === "offline" && market === "stocks" ? (
+          <p className="hint">
+            No Upstox prices yet. Paper mode still runs. Add a token with trademate-cli stocks login, UPSTOX_ACCESS_TOKEN, or
+            ~/.trademate/upstox_access_token.
+          </p>
+        ) : null}
         {rows.length === 0 ? (
           <Empty
-            title={tab === "holding" ? "No holdings yet" : "No pairs in the whitelist"}
+            title={tab === "holding" ? "No holdings yet" : market === "stocks" ? "Stock engine is not running" : "No pairs in the whitelist"}
             body={
               tab === "holding"
-                ? "The paper wallet stays in the stake currency until a trade opens."
-                : "The bot has not published a whitelist."
+                ? market === "stocks"
+                  ? "The paper ledger stays in INR until a setup passes the Risk Engine during NSE hours."
+                  : "The paper wallet stays in the stake currency until a trade opens."
+                : market === "stocks"
+                  ? "Start it with trademate-cli stocks paper. The watchlist appears here once the engine is up."
+                  : "The bot has not published a whitelist."
             }
           />
         ) : (
@@ -160,7 +175,7 @@ export function Overview() {
                       </span>
                     </div>
                   </td>
-                  <td className="num-right">{formatPrice(row.price)}</td>
+                  <td className="num-right">{formatPrice(row.price, stake)}</td>
                   <td className={`num-right ${pnlClass(row.change)}`}>{formatSignedPct(row.change)}</td>
                 </tr>
               ))}

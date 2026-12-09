@@ -1,8 +1,8 @@
 # TradeMate
 
-**A risk-first crypto trading bot.** TradeMate adds an independent Risk Engine that every order must pass, so a strategy can lose a trade but cannot blow up the account.
+**A risk-first trading bot.** Crypto goes through Freqtrade. Indian equities (NSE/BSE cash) go through a separate stock engine that uses the same Risk Engine. A strategy can lose a trade, but it cannot blow up the account.
 
-> **Status: v0, research stage.** Spot, long-only, dry-run by default. A local dashboard is included. No strategy in this repo is a proven edge, and nothing here promises profit. Most retail trading bots lose money. Use it to test ideas safely first.
+> **Status: v0, research stage.** Crypto is spot, long-only, dry-run by default. Stocks are NSE/BSE cash, long-only, paper by default. A local dashboard covers both. No strategy in this repo is a proven edge, and nothing here promises profit. Most retail trading bots lose money. Use it to test ideas safely first.
 
 ## Why TradeMate
 
@@ -41,7 +41,7 @@ cd trademate
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-python -m pytest                       # 49 tests should pass
+python -m pytest
 trademate-cli list-strategies --config config/config.dry-run.json --userdir user_data
 ```
 
@@ -95,6 +95,89 @@ If you open the UI from a different origin than the proxy, add that origin to `a
 ```
 
 The risk panel reads `GET /api/v1/trademate/risk`, which TradeMate adds when the bot starts through `trademate-cli` or a TradeMate strategy. It reports capital deployed against the 50% cap, daily and weekly loss against their limits, and open positions against the cap. Start, pause (`stopbuy`), stop, force-exit, and the kill switch call the bot's own control endpoints. Force-exit and the kill switch ask for confirmation. The kill switch can market-exit every open position and then stop the bot.
+
+The dev server also proxies `/stocks-api` to the stock engine on `127.0.0.1:8081`. Use the **Crypto / Stocks** switch in the top bar. Crypto keeps using `/api`. Each market has its own sign-in and its own PAPER or LIVE badge.
+
+## Stocks (NSE/BSE cash)
+
+Freqtrade does not trade Indian equities. `trademate/stocks` is a separate process. It reuses `RiskEngine` (50% deployed, 2% daily halt, 4% weekly halt, 0.5% risk per trade, minimum 1:3, three positions, 20% per name) in INR. The placeholder strategy is `TradeMateStockTrend` on RELIANCE, TCS, HDFCBANK, INFY, and ICICIBANK. It is not an edge.
+
+```bash
+trademate-cli stocks paper      # default. Simulated fills, real Upstox prices when a token is present
+trademate-cli stocks backtest --symbol RELIANCE --candles candles.json
+trademate-cli stocks login      # daily OAuth, after the app below exists
+trademate-cli stocks live       # refused until the checklist passes
+```
+
+Paper mode starts a local API on `127.0.0.1:8081`. The username and password are written to gitignored `config/stocks-api-login.txt`. Sign in on the dashboard with **Stocks** selected and the API base left blank.
+
+### Upstox app
+
+1. Open the [Upstox developer console](https://account.upstox.com/developer/apps) and create an app.
+2. Set the redirect URI to `http://127.0.0.1:8082/callback`. It must match exactly.
+3. Copy the API key and secret into the environment. Do not commit them.
+
+   ```bash
+   export UPSTOX_API_KEY="..."
+   export UPSTOX_API_SECRET="..."
+   # optional, if you registered a different localhost URI
+   export UPSTOX_REDIRECT_URI="http://127.0.0.1:8082/callback"
+   ```
+
+4. Daily login (a normal OAuth token lasts until 03:30 IST):
+
+   ```bash
+   trademate-cli stocks login
+   ```
+
+   The browser opens the Upstox dialog. The helper listens on the redirect URI, exchanges the code, and writes `config/upstox_token.json` with mode 600. That file is gitignored. The login does not overwrite `~/.trademate/upstox_access_token`.
+
+### Which token is used
+
+The first one that applies:
+
+1. `--token-file`, when a command has that flag.
+2. `UPSTOX_ACCESS_TOKEN`.
+3. A daily token in `config/upstox_token.json` that has not reached its 03:30 IST expiry.
+4. The raw token in `~/.trademate/upstox_access_token` (mode 600 on the machine that owns it). An extended token (`isExtended`, valid well past a single session) is stored this way and is not expired locally at 03:30 IST.
+5. An expired daily file, so the CLI can tell you to log in again.
+
+To use a fresh daily token for live orders, pass it explicitly or move the extended home file aside. Otherwise the home file keeps winning after the daily file expires.
+
+### Market data vs account APIs
+
+Paper mode only needs market data: `GET /v2/market-quote/ltp`, quotes, and v3 historical or intraday candles. It does not call funds, positions, or orders. Fills, MIS/CNC, and the INR ledger are local. Starting capital defaults to ₹1,00,000 (`starting_capital` in `config/config.stocks.paper.json`). Brokerage, STT, exchange charges, SEBI fee, GST, stamp duty, and a flat delivery DP charge are applied from `costs` in that file. They are approximate. Check them against a contract note.
+
+Upstox account APIs (profile, funds, positions, orders) answer `UDAPI1221` unless the request comes from the static IP registered on the developer app. The CLI and the dashboard then say: **Upstox account APIs need your static IP registered in the Upstox developer app.** Paper trading continues on market data. Register the IP in the Upstox app (primary, and secondary if you use one) before live orders.
+
+Extended tokens can read market data from other networks and may still be blocked for order APIs. Live mode should use a normal daily OAuth token minted while you are on the registered static IP.
+
+### Hours, products, holidays
+
+NSE cash is 09:15–15:30 IST. 09:00–09:15 is pre-open: orders can be queued and are not filled until the open. Nothing is sent on weekends, on dates in `config/nse_holidays.json`, or after 15:30. The 2026 holiday list follows NSE circular NSE/CMTR/71775 (12 December 2025). Edit that file when the exchange updates it. Muhurat timing is not assumed.
+
+`product` is `MIS` (intraday, squared off at 15:15 IST by default, `market.mis_square_off`) or `CNC` (delivery, left open). The dashboard shows MIS or CNC on the position.
+
+### Go live (stocks)
+
+Live trading stays off until every line below is true. `config/config.stocks.paper.json` is `dry_run: true`. Copy `config/config.stocks.live.example.json` only when you mean it. `config/*.live.json` is gitignored.
+
+1. Backtest the placeholder, or your own strategy, on historical candles. A failed backtest stops here.
+2. Paper trade for at least four weeks. The badge must say PAPER. Watch the Risk panel. No rule breaches, no duplicate orders.
+3. Register this machine's public IP as the static IP on the Upstox developer app.
+4. From that IP, run `trademate-cli stocks login` so `config/upstox_token.json` is a normal daily token. Do not rely on an extended token for orders.
+5. Set `trademate_risk.max_capital_quote` to the most INR the bot may size against. Live start refuses limits looser than the defaults.
+6. Set a real API password (`TRADEMATE_STOCKS_API_PASSWORD` and `TRADEMATE_STOCKS_JWT_SECRET`, or the gitignored login file).
+7. Check, without sending orders:
+
+   ```bash
+   TRADEMATE_STOCKS_LIVE_CONFIRM=yes trademate-cli stocks live --config config/config.stocks.live.json
+   ```
+
+   Preflight calls `GET /v2/user/profile`. It must succeed. `TRADEMATE_STOCKS_LIVE_CONFIRM` must be the exact string `yes`. `UDAPI1221` refuses the start and prints the static-IP message. The example config boots in `initial_state: stopped`.
+8. Open the dashboard, select Stocks, and confirm the badge says **LIVE** and the session says **Market open** before you press Start.
+9. Keep the kill switch in reach. It market-exits open positions only while the cash session is open, then stops the engine.
+10. Scale only by editing the cap and restarting. Do not loosen the loss limits to get a trade through.
 
 ## Writing a strategy
 
@@ -173,7 +256,9 @@ Live trading is off unless you opt in. `config/config.dry-run.json` stays `dry_r
 ## Known limits
 
 - **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect, Telegram setup.
-- Live start is gated by `trademate-cli`. Starting the engine binary directly skips that gate. The strategy still blocks new live entries when the same checks fail.
+- The stock engine is long-only NSE/BSE cash. It does not trade F&O. Costs are a configurable approximation, not a contract note. Loss days use UTC, the same clock as the crypto Risk Engine (the boundary is 05:30 IST).
+- An extended Upstox token is enough for paper prices. Live orders need a daily OAuth token from the static IP on the Upstox app. `UDAPI1221` means that IP check failed.
+- Live crypto start is gated by `trademate-cli`. Starting the engine binary directly skips that gate. The strategy still blocks new live entries when the same checks fail.
 - Risk limits are read from the config at start-up, so editing the file and restarting changes them at once.
 - Equity is free stake currency plus open positions at market value. Exposure limits use cost basis for open positions.
 - In backtests, unrealized losses are valued at the last candle close.
@@ -193,4 +278,4 @@ No license has been chosen yet. TradeMate builds on [Freqtrade](https://www.freq
 
 ## Disclaimer
 
-This software is for research and education. Trading crypto carries a high risk of loss, and stops do not guarantee a maximum loss. You are responsible for your own decisions, taxes and local regulations.
+This software is for research and education. Trading crypto or equities carries a high risk of loss, and stops do not guarantee a maximum loss. You are responsible for your own decisions, taxes, and local regulations, including Indian securities rules if you connect an Upstox account.
