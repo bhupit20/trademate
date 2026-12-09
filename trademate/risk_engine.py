@@ -21,6 +21,7 @@ Rules (v0, spot, long only):
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from dataclasses import dataclass
@@ -42,6 +43,9 @@ class RiskConfig:
     max_asset_exposure_pct: float = 0.20
     fee_rate: float = 0.001  # per side, as a fraction of price
     slippage_rate: float = 0.0005  # per side, as a fraction of price
+    # When set, new entries are sized against min(equity, this cap). Loss
+    # baselines still use real equity. None leaves dry-run behavior unchanged.
+    max_capital_quote: float | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -68,6 +72,12 @@ class RiskConfig:
             value = getattr(self, name)
             if not 0 <= value < 0.05:
                 raise ValueError(f"{name} must be in [0, 0.05), got {value}")
+        if self.max_capital_quote is not None:
+            cap = self.max_capital_quote
+            if isinstance(cap, bool) or not isinstance(cap, (int, float)):
+                raise ValueError("max_capital_quote must be a positive number")
+            if not math.isfinite(float(cap)) or float(cap) <= 0:
+                raise ValueError("max_capital_quote must be a positive number")
 
     def cost_per_unit(self, entry: float, exit_price: float) -> float:
         """Fees and slippage for buying at ``entry`` and selling at ``exit_price``."""
@@ -144,6 +154,13 @@ class RiskEngine:
         lost = max(0.0, self.day_start_equity - self.equity)
         return max(0.0, limit - lost)
 
+    def sizing_equity(self) -> float:
+        """Equity used for new-trade size. An absolute cap shrinks it; it never grows it."""
+        cap = self.cfg.max_capital_quote
+        if cap is None:
+            return self.equity
+        return min(self.equity, float(cap))
+
     def update_equity(self, equity: float, now: datetime) -> None:
         """Feed current total equity (cash plus open positions at market)."""
         if equity <= 0:
@@ -212,7 +229,8 @@ class RiskEngine:
                 reward_risk=rr,
             )
 
-        risk_amount = min(self.equity * cfg.risk_per_trade_pct, self.remaining_daily_budget())
+        base = self.sizing_equity()
+        risk_amount = min(base * cfg.risk_per_trade_pct, self.remaining_daily_budget())
         if risk_amount <= 0:
             return Decision(False, ("no daily loss budget left",), reward_risk=rr)
         quantity = risk_amount / risk_unit
@@ -220,9 +238,11 @@ class RiskEngine:
         notes: list[str] = []
         deployed = sum(open_positions.values())
         room = min(
-            cfg.max_deployed_pct * self.equity - deployed,
-            cfg.max_asset_exposure_pct * self.equity,
+            cfg.max_deployed_pct * base - deployed,
+            cfg.max_asset_exposure_pct * base,
         )
+        if cfg.max_capital_quote is not None:
+            room = min(room, float(cfg.max_capital_quote) - deployed)
         if room <= 0:
             return Decision(False, ("deployed capital limit reached",), reward_risk=rr)
         if quantity * entry > room:

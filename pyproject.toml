@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["freqtrade"]
 
 [project.scripts]
-trademate-cli = "freqtrade.main:main"
+trademate-cli = "trademate.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest"]
