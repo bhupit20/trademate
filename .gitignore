@@ -11,3 +11,5 @@ config/*.live.json
 *.sqlite
 user_data/backtest_results/
 *.sqlite-*
+config/config.local.json
+config/dashboard-login.txt
