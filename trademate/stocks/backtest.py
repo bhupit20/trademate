@@ -1,15 +1,19 @@
-"""Walk historical candles through the placeholder strategy and the Risk Engine.
+"""Walk historical candles through a stock strategy and the Risk Engine.
 
 No network. Pass candles in, or a JSON file of Upstox rows or
 ``{time, open, high, low, close, volume}`` objects. Daily bars (midnight IST)
 are traded. Intraday bars outside 09:15–15:30 are skipped, and MIS positions
 are flattened at the square-off time.
+
+``run_backtest`` is one symbol. ``run_portfolio_backtest`` walks several
+symbols through one shared cash balance and one Risk Engine, so the 50% cap,
+the three-position limit and the daily and weekly halts apply to the book.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time
 from pathlib import Path
 
@@ -20,7 +24,7 @@ from .config import StocksConfig
 from .costs import CostConfig
 from .engine import approve_entry
 from .market import parse_candles
-from .strategy import Candle, TrendStrategy
+from .strategy import Candle, load_strategy
 
 
 @dataclass
@@ -32,6 +36,8 @@ class BacktestTrade:
     profit: float
     costs: float
     reason: str
+    opened_at: datetime | None = None
+    closed_at: datetime | None = None
 
 
 @dataclass
@@ -40,6 +46,9 @@ class BacktestResult:
     trades: list[BacktestTrade]
     starting_equity: float
     ending_equity: float
+    equity_curve: list[float] = field(default_factory=list)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
 
     @property
     def pnl(self) -> float:
@@ -48,35 +57,81 @@ class BacktestResult:
 
 def load_candle_file(path: Path) -> list[Candle]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and "candles" not in payload and payload and all(isinstance(value, list) for value in payload.values()):
+        raise ValueError(f"{path} holds several symbols. Use load_candle_book.")
     rows = payload.get("candles", payload) if isinstance(payload, dict) else payload
-    if rows and isinstance(rows[0], dict):
-        candles = []
-        for row in rows:
-            moment = datetime.fromisoformat(str(row["time"]).replace("Z", "+00:00"))
-            if moment.tzinfo is None:
-                moment = moment.replace(tzinfo=IST)
-            candles.append(
-                Candle(moment, float(row["open"]), float(row["high"]), float(row["low"]), float(row["close"]), float(row.get("volume") or 0))
-            )
-        return candles
-    return parse_candles(rows)
+    return _rows_to_candles(rows)
+
+
+def load_candle_book(path: Path) -> dict[str, list[Candle]]:
+    """Load one symbol, a ``{symbol: [candles]}`` object, or a directory of JSON files."""
+    file = Path(path)
+    if file.is_dir():
+        book = {}
+        for item in sorted(file.glob("*.json")):
+            book[item.stem.upper()] = load_candle_file(item)
+        if not book:
+            raise ValueError(f"No candle JSON files in {file}")
+        return book
+    payload = json.loads(file.read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and "candles" not in payload and payload and all(isinstance(value, list) for value in payload.values()):
+        return {symbol.upper(): _rows_to_candles(rows) for symbol, rows in payload.items()}
+    return {file.stem.upper(): _rows_to_candles(payload.get("candles", payload) if isinstance(payload, dict) else payload)}
+
+
+def performance(result: BacktestResult) -> dict:
+    """Closed-trade and mark-to-market summary. Win rate is a fraction."""
+    profits = [trade.profit for trade in result.trades]
+    wins = [value for value in profits if value > 0]
+    losses = [value for value in profits if value < 0]
+    gross_win = sum(wins)
+    gross_loss = -sum(losses)
+    if gross_loss > 0:
+        profit_factor = gross_win / gross_loss
+    elif gross_win > 0:
+        profit_factor = float("inf")
+    else:
+        profit_factor = 0.0
+    curve = result.equity_curve or [result.starting_equity, result.ending_equity]
+    peak = curve[0] if curve else result.starting_equity
+    max_dd = 0.0
+    for value in curve:
+        if value > peak:
+            peak = value
+        if peak > 0:
+            max_dd = max(max_dd, (peak - value) / peak)
+    months = _months(result.started_at, result.ended_at)
+    trades = len(result.trades)
+    starting = result.starting_equity
+    return {
+        "trades": trades,
+        "months": months,
+        "trades_per_month": trades / months if months else 0.0,
+        "win_rate": (len(wins) / trades) if trades else 0.0,
+        "profit_pct": ((result.ending_equity - starting) / starting * 100) if starting else 0.0,
+        "max_drawdown_pct": max_dd * 100,
+        "profit_factor": profit_factor,
+        "starting_equity": starting,
+        "ending_equity": result.ending_equity,
+    }
 
 
 def run_backtest(
     candles: list[Candle],
     config: StocksConfig,
     symbol: str,
-    strategy: TrendStrategy | None = None,
+    strategy=None,
 ) -> BacktestResult:
     if len(candles) < 3:
         raise ValueError("backtest needs at least 3 candles")
-    strategy = strategy or TrendStrategy(config.fast_ema, config.slow_ema, max_stop_pct=config.max_stop_pct)
+    strategy = strategy or load_strategy(config)
     costs: CostConfig = config.costs
     risk = RiskEngine(config.risk, config.starting_capital, candles[0].time)
     cash = config.starting_capital
     position: dict | None = None
     trades: list[BacktestTrade] = []
     history: list[Candle] = []
+    equity_curve: list[float] = []
 
     def mark_equity(price: float) -> float:
         if position is None:
@@ -89,50 +144,185 @@ def run_backtest(
         if position is not None:
             exit_price, reason = _exit_on_bar(position, candle, config)
             if exit_price is not None:
-                cash, trade = _close(position, exit_price, reason, costs, cash)
+                cash, trade = _close(position, exit_price, reason, costs, cash, candle.time)
                 trades.append(trade)
                 position = None
                 risk.update_equity(cash, candle.time)
-        if position is not None or risk.halted:
-            continue
-        if index + 1 >= len(candles):
-            continue
-        if not _bar_allows_entry(candle, config):
-            continue
-        proposal = strategy.proposal(symbol, history, candle.close)
-        if proposal is None:
-            continue
-        nxt = candles[index + 1]
-        fill = nxt.open * (1 + config.slippage_rate)
-        quantity, reason = approve_entry(
-            risk,
-            f"{symbol}/INR",
-            fill,
-            proposal.stop,
-            proposal.target,
-            {},
-            config.max_stop_pct,
-        )
-        if reason or quantity < 1:
-            continue
-        turnover = fill * quantity
-        bill = costs.breakdown(side="BUY", product=config.product, turnover=turnover)
-        if turnover + bill.total > cash:
-            continue
-        cash -= turnover + bill.total
-        position = {
-            "symbol": symbol,
-            "quantity": quantity,
-            "entry": fill,
-            "stop": proposal.stop,
-            "target": proposal.target,
-            "costs_in": bill.total,
-            "product": config.product,
-        }
+        if position is None and not risk.halted and index + 1 < len(candles) and _bar_allows_entry(candle, config):
+            proposal = strategy.proposal(symbol, history, candle.close, now=candle.time)
+            if proposal is not None:
+                nxt = candles[index + 1]
+                position = _try_open(symbol, nxt, proposal, costs, config, risk, cash)
+                if position is not None:
+                    cash = position.pop("cash")
+        equity_curve.append(mark_equity(candle.close))
     if position is not None:
-        cash, trade = _close(position, candles[-1].close, "end_of_data", costs, cash)
+        cash, trade = _close(position, candles[-1].close, "end_of_data", costs, cash, candles[-1].time)
         trades.append(trade)
-    return BacktestResult(symbol, trades, config.starting_capital, cash)
+        equity_curve.append(cash)
+    return BacktestResult(
+        symbol,
+        trades,
+        config.starting_capital,
+        cash,
+        equity_curve,
+        candles[0].time,
+        candles[-1].time,
+    )
+
+
+def run_portfolio_backtest(
+    candles_by_symbol: dict[str, list[Candle]],
+    config: StocksConfig,
+    strategy=None,
+) -> BacktestResult:
+    """One shared account. Symbols are processed exits-then-entries at each timestamp."""
+    if not candles_by_symbol:
+        raise ValueError("backtest needs at least one symbol")
+    for symbol, candles in candles_by_symbol.items():
+        if len(candles) < 3:
+            raise ValueError(f"{symbol} needs at least 3 candles")
+    strategy = strategy or load_strategy(config)
+    costs: CostConfig = config.costs
+    earliest = min(series[0].time for series in candles_by_symbol.values())
+    latest = max(series[-1].time for series in candles_by_symbol.values())
+    risk = RiskEngine(config.risk, config.starting_capital, earliest)
+    cash = config.starting_capital
+    positions: dict[str, dict] = {}
+    trades: list[BacktestTrade] = []
+    histories: dict[str, list[Candle]] = {symbol: [] for symbol in candles_by_symbol}
+    last_price: dict[str, float] = {}
+    equity_curve: list[float] = []
+    watch_order = {symbol: index for index, symbol in enumerate(config.watchlist)}
+
+    events: list[tuple[datetime, str, int]] = []
+    for symbol, candles in candles_by_symbol.items():
+        for index, candle in enumerate(candles):
+            events.append((candle.time, symbol, index))
+    events.sort(key=lambda item: (item[0], watch_order.get(item[1], 10_000), item[1]))
+
+    def mark() -> float:
+        total = cash
+        for symbol, position in positions.items():
+            total += last_price.get(symbol, position["entry"]) * position["quantity"]
+        return total
+
+    cursor = 0
+    while cursor < len(events):
+        moment = events[cursor][0]
+        batch: list[tuple[datetime, str, int]] = []
+        while cursor < len(events) and events[cursor][0] == moment:
+            batch.append(events[cursor])
+            cursor += 1
+        for _, symbol, index in batch:
+            candle = candles_by_symbol[symbol][index]
+            histories[symbol].append(candle)
+            last_price[symbol] = candle.close
+        risk.update_equity(mark(), moment)
+        for _, symbol, index in batch:
+            position = positions.get(symbol)
+            if position is None:
+                continue
+            candle = candles_by_symbol[symbol][index]
+            exit_price, reason = _exit_on_bar(position, candle, config)
+            if exit_price is None:
+                continue
+            cash, trade = _close(position, exit_price, reason, costs, cash, candle.time)
+            trades.append(trade)
+            del positions[symbol]
+            last_price[symbol] = candle.close
+        risk.update_equity(mark(), moment)
+        if not risk.halted:
+            for _, symbol, index in batch:
+                if symbol in positions:
+                    continue
+                candles = candles_by_symbol[symbol]
+                if index + 1 >= len(candles):
+                    continue
+                candle = candles[index]
+                if not _bar_allows_entry(candle, config):
+                    continue
+                proposal = strategy.proposal(symbol, histories[symbol], candle.close, now=candle.time)
+                if proposal is None:
+                    continue
+                opened = _try_open(symbol, candles[index + 1], proposal, costs, config, risk, cash, positions)
+                if opened is None:
+                    continue
+                cash = opened.pop("cash")
+                positions[symbol] = opened
+                last_price[symbol] = candle.close
+        equity_curve.append(mark())
+
+    for symbol, position in list(positions.items()):
+        last = candles_by_symbol[symbol][-1]
+        cash, trade = _close(position, last.close, "end_of_data", costs, cash, last.time)
+        trades.append(trade)
+    equity_curve.append(cash)
+    label = ",".join(sorted(candles_by_symbol))
+    return BacktestResult(label, trades, config.starting_capital, cash, equity_curve, earliest, latest)
+
+
+def _try_open(
+    symbol: str,
+    nxt: Candle,
+    proposal,
+    costs: CostConfig,
+    config: StocksConfig,
+    risk: RiskEngine,
+    cash: float,
+    positions: dict[str, dict] | None = None,
+) -> dict | None:
+    fill = nxt.open * (1 + config.slippage_rate)
+    open_positions = {}
+    if positions:
+        open_positions = {f"{name}/INR": pos["entry"] * pos["quantity"] for name, pos in positions.items()}
+    quantity, reason = approve_entry(
+        risk,
+        f"{symbol}/INR",
+        fill,
+        proposal.stop,
+        proposal.target,
+        open_positions,
+        config.max_stop_pct,
+    )
+    if reason or quantity < 1:
+        return None
+    turnover = fill * quantity
+    bill = costs.breakdown(side="BUY", product=config.product, turnover=turnover)
+    if turnover + bill.total > cash:
+        return None
+    return {
+        "symbol": symbol,
+        "quantity": quantity,
+        "entry": fill,
+        "stop": proposal.stop,
+        "target": proposal.target,
+        "costs_in": bill.total,
+        "product": config.product,
+        "opened_at": nxt.time,
+        "cash": cash - turnover - bill.total,
+    }
+
+
+def _rows_to_candles(rows) -> list[Candle]:
+    if rows and isinstance(rows[0], dict):
+        candles = []
+        for row in rows:
+            moment = datetime.fromisoformat(str(row["time"]).replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=IST)
+            candles.append(
+                Candle(
+                    moment,
+                    float(row["open"]),
+                    float(row["high"]),
+                    float(row["low"]),
+                    float(row["close"]),
+                    float(row.get("volume") or 0),
+                )
+            )
+        return candles
+    return parse_candles(rows)
 
 
 def _bar_allows_entry(candle: Candle, config: StocksConfig) -> bool:
@@ -166,7 +356,14 @@ def _exit_on_bar(position: dict, candle: Candle, config: StocksConfig) -> tuple[
     return None, ""
 
 
-def _close(position: dict, raw_exit: float, reason: str, costs: CostConfig, cash: float) -> tuple[float, BacktestTrade]:
+def _close(
+    position: dict,
+    raw_exit: float,
+    reason: str,
+    costs: CostConfig,
+    cash: float,
+    closed_at: datetime | None = None,
+) -> tuple[float, BacktestTrade]:
     fill = raw_exit
     turnover = fill * position["quantity"]
     bill = costs.breakdown(side="SELL", product=position.get("product", "MIS"), turnover=turnover)
@@ -180,6 +377,8 @@ def _close(position: dict, raw_exit: float, reason: str, costs: CostConfig, cash
         profit=profit,
         costs=position["costs_in"] + bill.total,
         reason=reason,
+        opened_at=position.get("opened_at"),
+        closed_at=closed_at,
     )
     return cash, trade
 
@@ -187,3 +386,9 @@ def _close(position: dict, raw_exit: float, reason: str, costs: CostConfig, cash
 def _hhmm(value: str) -> time:
     hour, minute = value.split(":")
     return time(int(hour), int(minute))
+
+
+def _months(start: datetime | None, end: datetime | None) -> float:
+    if start is None or end is None or end <= start:
+        return 1 / 30.4375
+    return max((end - start).total_seconds() / (30.4375 * 86400), 1 / 30.4375)

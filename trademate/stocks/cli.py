@@ -11,7 +11,7 @@ from pathlib import Path
 from . import STATIC_IP_MESSAGE
 from .auth import login
 from .logsetup import configure_stock_logging
-from .backtest import load_candle_file, run_backtest
+from .backtest import load_candle_book, load_candle_file, performance, run_backtest, run_portfolio_backtest
 from .config import load_config
 from .instruments import NSE_MASTER_URL, InstrumentBook, parse_master
 from .runtime import build_engine, check_live, ensure_api_login
@@ -33,10 +33,13 @@ def main(argv: list[str] | None = None) -> int:
     for cmd in (paper, live):
         cmd.add_argument("--config", default="config/config.stocks.paper.json")
 
-    backtest = sub.add_parser("backtest", help="Run the placeholder strategy on candles")
+    backtest = sub.add_parser("backtest", help="Run a stock strategy on one or more symbols")
     backtest.add_argument("--config", default="config/config.stocks.paper.json")
-    backtest.add_argument("--symbol", default="RELIANCE")
-    backtest.add_argument("--candles", default="", help="JSON file of candles. Omit to fetch from Upstox.")
+    backtest.add_argument("--strategy", default="", help="TradeMateStockTrend or TradeMateStockTrendV2")
+    backtest.add_argument("--symbol", action="append", default=[], help="Repeat or pass a comma-separated list")
+    backtest.add_argument("--all", action="store_true", help="Backtest the whole watchlist as one portfolio")
+    backtest.add_argument("--candles", default="", help="JSON file of candles for one symbol, or a multi-symbol object")
+    backtest.add_argument("--candles-dir", default="", help="Directory of SYMBOL.json files, one book")
 
     instruments = sub.add_parser("instruments", help="Resolve a symbol or refresh the NSE master")
     instruments.add_argument("--symbol", default="")
@@ -108,11 +111,30 @@ def _run(args: argparse.Namespace, *, live: bool) -> int:
     return 0
 
 
+def _symbols(args: argparse.Namespace, config) -> list[str]:
+    if args.all:
+        return list(config.watchlist)
+    found: list[str] = []
+    for item in args.symbol or []:
+        found.extend(part.strip().upper() for part in item.split(",") if part.strip())
+    return found or ["RELIANCE"]
+
+
 def _backtest(args: argparse.Namespace) -> int:
     config = load_config(args.config, os.environ)
-    symbol = args.symbol.upper()
-    if args.candles:
-        candles = load_candle_file(Path(args.candles))
+    if args.strategy:
+        config.strategy = args.strategy
+    symbols = _symbols(args, config)
+    book: dict = {}
+    if args.candles_dir or (args.candles and len(symbols) > 1):
+        loaded = load_candle_book(Path(args.candles_dir or args.candles))
+        missing = [symbol for symbol in symbols if symbol not in loaded]
+        if missing:
+            print(f"Missing candles for {', '.join(missing)}.", file=sys.stderr)
+            return 2
+        book = {symbol: loaded[symbol] for symbol in symbols}
+    elif args.candles:
+        book = {symbols[0]: load_candle_file(Path(args.candles))}
     else:
         from .tokens import resolve_token
         from .upstox import UpstoxClient
@@ -123,15 +145,31 @@ def _backtest(args: argparse.Namespace) -> int:
             print("Pass --candles or configure an Upstox token to download history.", file=sys.stderr)
             return 2
         market = UpstoxMarket(UpstoxClient(token.access_token), InstrumentBook.load(config.instruments_file))
-        candles = market.candles(symbol, config.timeframe, 400)
-    result = run_backtest(candles, config, symbol)
-    print(f"{config.strategy} on {symbol} ({config.product}, placeholder)")
-    print(f"Trades: {len(result.trades)}")
+        for symbol in symbols:
+            book[symbol] = market.candles(symbol, config.timeframe, 400)
+    if len(book) == 1:
+        symbol, candles = next(iter(book.items()))
+        result = run_backtest(candles, config, symbol)
+    else:
+        result = run_portfolio_backtest(book, config)
+    _print_backtest(config, result)
+    return 0
+
+
+def _print_backtest(config, result) -> None:
+    summary = performance(result)
+    print(f"{config.strategy} on {result.symbol} ({config.product})")
+    print(f"Trades: {summary['trades']}  ({summary['trades_per_month']:.2f} per month)")
+    print(f"Win rate: {summary['win_rate'] * 100:.1f}%")
+    print(f"Profit: {summary['profit_pct']:.2f}%")
+    print(f"Max drawdown: {summary['max_drawdown_pct']:.2f}%")
+    factor = summary["profit_factor"]
+    factor_text = "inf" if factor == float("inf") else f"{factor:.2f}"
+    print(f"Profit factor: {factor_text}")
     print(f"PnL: {result.pnl:.2f} INR")
     print(f"Ending equity: {result.ending_equity:.2f} INR")
     for trade in result.trades[-10:]:
-        print(f"  {trade.reason:16} qty {trade.quantity:6}  {trade.entry:.2f} -> {trade.exit:.2f}  {trade.profit:.2f}")
-    return 0
+        print(f"  {trade.symbol:12} {trade.reason:16} qty {trade.quantity:6}  {trade.entry:.2f} -> {trade.exit:.2f}  {trade.profit:.2f}")
 
 
 def _instruments(args: argparse.Namespace) -> int:

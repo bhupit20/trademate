@@ -83,6 +83,21 @@ class RiskConfig:
         """Fees and slippage for buying at ``entry`` and selling at ``exit_price``."""
         return (entry + exit_price) * (self.fee_rate + self.slippage_rate)
 
+    def minimum_stop_distance(self, entry: float, reward_multiple: float) -> float:
+        """Smallest stop distance that can still meet ``min_reward_risk`` after costs.
+
+        ``reward_multiple`` is the target distance divided by the stop distance.
+        The result is ``math.inf`` when that multiple is not above the minimum
+        ratio, so a caller skips the entry instead of loosening the rule.
+        """
+        if entry <= 0 or reward_multiple <= self.min_reward_risk:
+            return math.inf
+        cost = self.fee_rate + self.slippage_rate
+        denominator = (reward_multiple - self.min_reward_risk) * (1 - cost)
+        if denominator <= 0:
+            return math.inf
+        return 2 * entry * cost * (1 + self.min_reward_risk) / denominator
+
     def loss_per_unit(self, entry: float, stop: float) -> float:
         return (entry - stop) + self.cost_per_unit(entry, stop)
 

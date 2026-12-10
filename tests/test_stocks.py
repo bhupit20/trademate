@@ -38,8 +38,8 @@ class FixedStrategy:
         self.stop_pct = stop_pct
         self.multiple = multiple
 
-    def proposal(self, symbol: str, candles: list[Candle], price: float) -> Proposal:
-        del symbol, candles
+    def proposal(self, symbol: str, candles: list[Candle], price: float, now: datetime | None = None) -> Proposal:
+        del symbol, candles, now
         stop = price * (1 - self.stop_pct)
         return Proposal(stop, price + self.multiple * (price - stop))
 

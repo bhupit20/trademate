@@ -82,11 +82,37 @@ class TrendStrategy:
         self.lookback = lookback
         self.max_stop_pct = max_stop_pct
 
-    def proposal(self, symbol: str, candles: list[Candle], price: float) -> Proposal | None:
-        del symbol
+    def proposal(
+        self,
+        symbol: str,
+        candles: list[Candle],
+        price: float,
+        now: datetime | None = None,
+    ) -> Proposal | None:
+        del symbol, now
         closes = [candle.close for candle in candles]
         if not crossed_above(closes, self.fast, self.slow):
             return None
         window = candles[-self.lookback :]
         recent_low = min(candle.low for candle in window)
         return protective_levels(price, recent_low, self.max_stop_pct)
+
+
+def load_strategy(config):
+    """Build the strategy named on the stock config. Unknown names are refused."""
+    name = getattr(config, "strategy", NAME)
+    if name == "TradeMateStockTrendV2":
+        from .strategy_v2 import TrendStrategyV2
+
+        return TrendStrategyV2(
+            fast=config.fast_ema,
+            slow=config.slow_ema,
+            max_stop_pct=config.max_stop_pct,
+            product=config.product,
+            costs=config.costs,
+            risk=config.risk,
+            equity=min(config.starting_capital, float(config.risk.max_capital_quote or config.starting_capital)),
+        )
+    if name != NAME:
+        raise ValueError(f"Unknown stock strategy {name}. Use {NAME} or TradeMateStockTrendV2.")
+    return TrendStrategy(config.fast_ema, config.slow_ema, max_stop_pct=config.max_stop_pct)
