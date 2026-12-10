@@ -326,7 +326,13 @@ def test_force_entry_is_paper_only_until_the_flag_and_still_risk_checked(tmp_pat
     assert live.force_entry("RELIANCE", MORNING) is None
     assert live.account.positions_list()
 
-    service = StockService(make_engine(tmp_path / "api"), "trademate", "secretsecret", "jwt-secret-value")
+    service = StockService(
+        make_engine(tmp_path / "api"),
+        "trademate",
+        "secretsecret",
+        "jwt-secret-value",
+        clock=lambda: MORNING,
+    )
     token = _login(service)
     status, body = service.handle(
         "POST",
@@ -344,7 +350,13 @@ def test_force_entry_is_paper_only_until_the_flag_and_still_risk_checked(tmp_pat
         json.dumps({"pair": "RELIANCE/INR", "side": "short"}).encode(),
     )
     assert status == 400
-    live_service = StockService(live, "trademate", "secretsecret", "jwt-secret-value")
+    live_service = StockService(
+        live,
+        "trademate",
+        "secretsecret",
+        "jwt-secret-value",
+        clock=lambda: MORNING,
+    )
     live.config.force_entry_enable = False
     status, body = live_service.handle(
         "POST",

@@ -107,6 +107,9 @@ def _run(args: argparse.Namespace, *, live: bool) -> int:
         else:
             print(f"Using the Upstox token from {engine.token_source}. Paper mode does not call account APIs.")
     service = StockService(engine, config.api.username, config.api.password, config.api.jwt_secret_key)
+    from trademate.bridge import maybe_start
+
+    maybe_start()
     serve(engine, service, config.api.listen_ip, config.api.listen_port)
     return 0
 

@@ -81,6 +81,9 @@ class StockEngine:
         self.last_reject = ""
         self.session = calendar.status(datetime.now(IST))
         self.lock = threading.RLock()
+        self.alerts = None
+        self._alerts_ready = False
+        self._halt_alerted = False
 
     def start(self) -> None:
         with self.lock:
@@ -104,6 +107,7 @@ class StockEngine:
         now: datetime,
         stop: float | None = None,
         target: float | None = None,
+        product: str | None = None,
     ) -> str | None:
         """Open one long for a paper test. Live is refused unless the flag is set.
 
@@ -119,11 +123,14 @@ class StockEngine:
             symbol = symbol.upper()
             if symbol not in self.config.watchlist:
                 return f"{symbol} is not on the watchlist."
+            chosen = (product or self.config.product).upper()
+            if chosen not in {"MIS", "CNC"}:
+                return "product must be MIS or CNC"
             session = self.calendar.status(now)
             self.session = session
             if session.phase != "regular":
                 return "Market is closed. NSE cash trades 09:15–15:30 IST."
-            if session.square_off_mis and self.config.product == "MIS":
+            if session.square_off_mis and chosen == "MIS":
                 return "MIS square-off has started. No new intraday entries."
             self._refresh_prices()
             self._mark_risk(now)
@@ -145,6 +152,7 @@ class StockEngine:
                 now,
                 session,
                 self.account.notionals(),
+                product=chosen,
             )
             if self.last_reject:
                 return self.last_reject
@@ -169,7 +177,7 @@ class StockEngine:
                 mark = self.prices.get(symbol)
                 if mark is None:
                     return f"No price for {symbol}."
-                self.account.close_symbol(symbol, mark, now, "force_exit")
+                self._close(symbol, mark, now, "force_exit")
             return None
 
     def _step(self, now: datetime) -> None:
@@ -186,8 +194,14 @@ class StockEngine:
             if session.square_off_mis:
                 self._flatten(product="MIS", now=now, reason="mis_square_off")
             if self.risk.halted:
+                if not self._halt_alerted:
+                    self._halt_alerted = True
+                    from trademate.telegram import format_halt
+
+                    self._emit(format_halt("stocks", self.risk.halt_reason, self.config.dry_run))
                 self._flatten(product=None, now=now, reason="risk_halt")
                 return
+            self._halt_alerted = False
             if self.state == "stopped":
                 return
             self._manage_exits(now)
@@ -202,7 +216,7 @@ class StockEngine:
             if isinstance(exc, UpstoxError):
                 self._note_upstox_error(exc)
             else:
-                self.last_error = str(exc)
+                self._note_error(str(exc))
                 logger.warning("Stock loop failed: %s", exc)
 
     def _refresh_prices(self) -> None:
@@ -215,7 +229,7 @@ class StockEngine:
             return
         except Exception as exc:
             self.market_data = "offline"
-            self.last_error = str(exc)
+            self._note_error(str(exc))
             logger.warning("Market data failed: %s", exc)
             return
         if got:
@@ -232,7 +246,7 @@ class StockEngine:
         if not isinstance(exc, UpstoxError):
             return
         self.market_data = "offline"
-        self.last_error = str(exc)
+        self._note_error(str(exc))
         if exc.static_ip_blocked or exc.cloudflare_blocked:
             if self.account_message != str(exc):
                 self.account_message = str(exc)
@@ -255,9 +269,9 @@ class StockEngine:
                 continue
             mark = self.prices.get(pos.symbol)
             if mark is None:
-                self.last_error = f"No price to exit {pos.symbol}."
+                self._note_error(f"No price to exit {pos.symbol}.")
                 continue
-            self.account.close_symbol(pos.symbol, mark, now, reason)
+            self._close(pos.symbol, mark, now, reason)
 
     def _manage_exits(self, now: datetime) -> None:
         for pos in list(self.account.positions_list()):
@@ -265,9 +279,9 @@ class StockEngine:
             if mark is None:
                 continue
             if pos.stop is not None and mark <= pos.stop:
-                self.account.close_symbol(pos.symbol, mark, now, "stop")
+                self._close(pos.symbol, mark, now, "stop")
             elif pos.target is not None and mark >= pos.target:
-                self.account.close_symbol(pos.symbol, mark, now, "target")
+                self._close(pos.symbol, mark, now, "target")
 
     def _entries(self, now: datetime, session: Session) -> None:
         open_positions = self.account.notionals()
@@ -288,6 +302,45 @@ class StockEngine:
                 continue
             self._enter(symbol, price, proposal, now, session, open_positions)
 
+    def _close(self, symbol: str, mark: float, now: datetime, reason: str) -> None:
+        closed = self.account.close_symbol(symbol, mark, now, reason)
+        if closed is None:
+            return
+        from trademate.pnl import Leg, stock_pnl
+        from trademate.telegram import format_close
+
+        report = stock_pnl(
+            [Leg(closed.product, closed.quantity, closed.entry, closed.exit, closed.costs)]
+        ).to_dict()
+        kind = "stop" if reason == "stop" else "exit"
+        self._emit(format_close("stocks", kind, closed.symbol, report, self.config.dry_run))
+
+    def _note_error(self, message: str) -> None:
+        if message and message != self.last_error:
+            self.last_error = message
+            from trademate.telegram import format_error
+
+            self._emit(format_error("stocks", message))
+        else:
+            self.last_error = message
+
+    def _emit(self, text: str) -> None:
+        if not self._alerts_ready:
+            self._alerts_ready = True
+            if self.alerts is None:
+                try:
+                    from trademate.telegram import make_notifier
+
+                    self.alerts = make_notifier().send
+                except Exception:
+                    self.alerts = None
+        if self.alerts is None:
+            return
+        try:
+            self.alerts(text)
+        except Exception:
+            logger.warning("Trade alert was not sent")
+
     def _enter(
         self,
         symbol: str,
@@ -296,6 +349,7 @@ class StockEngine:
         now: datetime,
         session: Session,
         open_positions: dict[str, float],
+        product: str | None = None,
     ) -> None:
         fill = price * (1 + self.config.slippage_rate)
         quantity, reason = approve_entry(
@@ -310,12 +364,38 @@ class StockEngine:
         if reason or quantity < 1:
             self.last_reject = f"{symbol}: {reason or 'rejected'}"
             return
+        chosen = (product or self.config.product).upper()
+        from trademate.telegram import entry_gate, format_entry
+
+        gate = entry_gate(
+            "stocks",
+            symbol,
+            fill * quantity,
+            proposal.stop,
+            proposal.target,
+            chosen,
+            now,
+        )
+        if gate == "cancel":
+            self.last_reject = f"{symbol}: approval timed out"
+            self._emit(f"TradeMate stocks APPROVAL\n{symbol} was cancelled. The approval timed out.")
+            return
+        if gate.startswith("hold"):
+            approval_id = gate.split(":", 1)[1] if ":" in gate else ""
+            message = f"{symbol}: waiting for /approve {approval_id}".rstrip()
+            if self.last_reject != message:
+                self._emit(
+                    f"TradeMate stocks APPROVAL\n{symbol} notional {fill * quantity:.2f} is above the limit.\n"
+                    f"Send /approve {approval_id}"
+                )
+            self.last_reject = message
+            return
         try:
             self.account.submit(
                 OrderRequest(
                     symbol=symbol,
                     side="BUY",
-                    product=self.config.product,
+                    product=chosen,
                     order_type="MARKET",
                     quantity=quantity,
                     stop=proposal.stop,
@@ -330,3 +410,4 @@ class StockEngine:
             return
         self.last_reject = ""
         open_positions[f"{symbol}/INR"] = fill * quantity
+        self._emit(format_entry("stocks", symbol, quantity, fill, proposal.stop, proposal.target, self.config.dry_run))

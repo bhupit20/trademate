@@ -149,6 +149,10 @@ def _print_report(report: PreflightReport, *, passed_label: str) -> None:
 def main(argv: list[str] | None = None) -> None:
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "alerts":
+        from .bridge import main as alerts_main
+
+        raise SystemExit(alerts_main(argv[1:]))
     if argv and argv[0] == "stocks":
         from .stocks.cli import main as stocks_main
 
@@ -177,6 +181,10 @@ def main(argv: list[str] | None = None) -> None:
         print("TradeMate preflight passed.")
 
     sys.argv = [sys.argv[0], *prepared.argv]
+    if command_name(list(prepared.argv)) == "trade":
+        from .bridge import maybe_start
+
+        maybe_start()
     from freqtrade.main import main as freqtrade_main
 
     freqtrade_main()

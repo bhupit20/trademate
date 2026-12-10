@@ -1,0 +1,9 @@
+{
+  "bot_token": "",
+  "chat_id": "",
+  "approval_above": {
+    "crypto": null,
+    "stocks": null
+  },
+  "approval_timeout_seconds": 300
+}

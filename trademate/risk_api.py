@@ -143,11 +143,51 @@ def build_risk_snapshot(
     }
 
 
+def closed_trades_from_rpc(rpc: object | None) -> list[dict]:
+    if rpc is None or not hasattr(rpc, "_rpc_trade_history"):
+        return []
+    try:
+        payload = rpc._rpc_trade_history(500)  # type: ignore[attr-defined]
+    except TypeError:
+        try:
+            payload = rpc._rpc_trade_history(500, 0)  # type: ignore[attr-defined]
+        except Exception:
+            return []
+    except Exception:
+        logger.debug("No trade history for the P&L snapshot", exc_info=True)
+        return []
+    if isinstance(payload, dict):
+        trades = payload.get("trades") or []
+    elif isinstance(payload, list):
+        trades = payload
+    else:
+        trades = []
+    return [trade for trade in trades if isinstance(trade, dict)]
+
+
+def build_pnl_snapshot(config: Mapping, trades: list[Mapping]) -> dict:
+    """Gross, fees, estimated slippage, VDA tax, TDS, and net for closed crypto trades."""
+    from .pnl import crypto_pnl, legs_from_freqtrade
+
+    raw = config.get("trademate_risk") if isinstance(config.get("trademate_risk"), dict) else {}
+    try:
+        fee_rate = float(raw.get("fee_rate", 0.001))
+    except (TypeError, ValueError):
+        fee_rate = 0.001
+    try:
+        slippage_rate = float(raw.get("slippage_rate", 0.0005))
+    except (TypeError, ValueError):
+        slippage_rate = 0.0005
+    legs = legs_from_freqtrade(list(trades), slippage_rate=slippage_rate, fee_rate=fee_rate)
+    currency = str(config.get("stake_currency") or "USDT")
+    report = crypto_pnl(legs, currency=currency).to_dict()
+    report["dry_run"] = config.get("dry_run", True) is not False
+    return report
+
+
 def install_api_extension() -> bool:
-    """Attach ``GET /api/v1/trademate/risk`` once. Failure must not stop the bot."""
+    """Attach the risk and P&L routes once. Failure must not stop the bot."""
     global _INSTALLED
-    if _INSTALLED:
-        return True
     try:
         from fastapi import Depends
         from freqtrade.rpc.api_server.api_v1 import router
@@ -156,20 +196,24 @@ def install_api_extension() -> bool:
         logger.warning("TradeMate risk route was not installed", exc_info=True)
         return False
 
-    for route in router.routes:
-        if getattr(route, "path", None) == "/trademate/risk":
-            _INSTALLED = True
-            return True
+    paths = {getattr(route, "path", None) for route in router.routes}
+    if "/trademate/risk" not in paths:
 
-    @router.get("/trademate/risk", tags=["Info"])
-    def trademate_risk(config: dict = Depends(get_config), rpc=Depends(get_rpc_optional)):
-        state = None
-        if rpc is not None:
-            try:
-                state = str(rpc._freqtrade.state)
-            except Exception:
-                state = None
-        return build_risk_snapshot(config, positions_from_rpc(rpc), bot_state=state)
+        @router.get("/trademate/risk", tags=["Info"])
+        def trademate_risk(config: dict = Depends(get_config), rpc=Depends(get_rpc_optional)):
+            state = None
+            if rpc is not None:
+                try:
+                    state = str(rpc._freqtrade.state)
+                except Exception:
+                    state = None
+            return build_risk_snapshot(config, positions_from_rpc(rpc), bot_state=state)
+
+    if "/trademate/pnl" not in paths:
+
+        @router.get("/trademate/pnl", tags=["Info"])
+        def trademate_pnl(config: dict = Depends(get_config), rpc=Depends(get_rpc_optional)):
+            return build_pnl_snapshot(config, closed_trades_from_rpc(rpc))
 
     _INSTALLED = True
     return True

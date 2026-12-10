@@ -17,5 +17,6 @@ config/config.secrets.json
 config/dashboard-login.txt
 config/upstox_token.json
 config/stocks-api-login.txt
+config/telegram.json
 dashboard/node_modules/
 dashboard/dist/
