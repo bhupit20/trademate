@@ -139,6 +139,22 @@ export interface Quote {
   change: number | null;
 }
 
+export interface PnlReport {
+  currency: string;
+  gross: number;
+  fees: number;
+  slippage: number;
+  tax_estimate: number;
+  tds_estimate: number;
+  net: number;
+  tax_label: string;
+  disclaimer: string;
+  fees_label: string;
+  trades: number;
+  unrealized_gross?: number;
+  dry_run?: boolean;
+}
+
 export interface BotSnapshot {
   config: ShowConfig | null;
   balance: Balance | null;
@@ -150,4 +166,5 @@ export interface BotSnapshot {
   riskMissing: boolean;
   errors: string[];
   orders?: Order[];
+  pnl: PnlReport | null;
 }

@@ -8,9 +8,10 @@ cannot be changed by a subclass at runtime.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from pandas import DataFrame
@@ -95,13 +96,18 @@ class TradeMateBase(IStrategy):
     def _open_positions(self) -> dict[str, float]:
         return {trade.pair: float(trade.stake_amount) for trade in Trade.get_open_trades()}
 
-    def _decide(self, pair: str, rate: float) -> Decision:
+    def _decide(self, pair: str, rate: float, entry_tag: str | None = None) -> Decision:
         if self._engine is None:
             return Decision(False, ("risk engine not ready",))
         frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
-        levels = self.entry_levels(pair, rate, frame) if len(frame) else None
-        if levels is None:
-            return Decision(False, ("no valid stop/target levels",))
+        if entry_tag == "webhook":
+            levels = self._webhook_levels(pair)
+            if levels is None:
+                return Decision(False, ("webhook stop and target are missing",))
+        else:
+            levels = self.entry_levels(pair, rate, frame) if len(frame) else None
+            if levels is None:
+                return Decision(False, ("no valid stop/target levels",))
         stop, target = levels
         if rate <= 0 or (rate - stop) / rate > self.max_stop_pct:
             return Decision(False, (f"stop is more than {self.max_stop_pct:.0%} away",))
@@ -109,6 +115,86 @@ class TradeMateBase(IStrategy):
         if decision.allowed:
             self._pending[pair] = (stop, target)
         return decision
+
+    def _webhook_levels(self, pair: str) -> tuple[float, float] | None:
+        path = Path(self.config.get("user_data_dir", "user_data")) / "trademate" / "webhook_levels.json"
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            row = payload.get(pair) if isinstance(payload, dict) else None
+            if not isinstance(row, dict):
+                return None
+            stamped = row.get("ts")
+            if stamped:
+                moment = datetime.fromisoformat(str(stamped))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - moment > timedelta(minutes=15):
+                    return None
+            return float(row["stop"]), float(row["target"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _alert(self, text: str) -> None:
+        if not self._persist():
+            return
+        try:
+            notifier = getattr(self, "_notifier", None)
+            if notifier is None:
+                from .telegram import make_notifier
+
+                notifier = make_notifier(freqtrade_config=self.config)
+                self._notifier = notifier
+            notifier.send(text)
+        except Exception:
+            logger.warning("Trade alert was not sent")
+
+    def _error_text(self, message: str) -> str:
+        from .telegram import format_error
+
+        return format_error("crypto", message)
+
+    def _alert_entry(self, trade: Trade) -> None:
+        from .telegram import format_entry
+
+        stop = trade.get_custom_data("stop")
+        target = trade.get_custom_data("target")
+        self._alert(
+            format_entry(
+                "crypto",
+                trade.pair,
+                trade.amount,
+                trade.open_rate,
+                stop,
+                target,
+                self.config.get("dry_run", True) is not False,
+            )
+        )
+
+    def _alert_exit(self, trade: Trade) -> None:
+        from .pnl import Leg, crypto_pnl
+        from .telegram import format_close
+
+        reason = str(getattr(trade, "exit_reason", "") or "")
+        close_rate = float(getattr(trade, "close_rate", 0) or 0)
+        amount = float(getattr(trade, "amount", 0) or 0)
+        open_rate = float(getattr(trade, "open_rate", 0) or 0)
+        report = None
+        if amount > 0 and open_rate > 0 and close_rate > 0:
+            fee = (open_rate + close_rate) * amount * self.risk_config.fee_rate
+            slip = (open_rate + close_rate) * amount * self.risk_config.slippage_rate
+            report = crypto_pnl([Leg("spot", amount, open_rate, close_rate, fee, slip)]).to_dict()
+        kind = "stop" if "stop" in reason.lower() else "exit"
+        self._alert(
+            format_close(
+                "crypto",
+                kind,
+                trade.pair,
+                report,
+                self.config.get("dry_run", True) is not False,
+            )
+        )
 
     # -------------------------------------------------------------- Freqtrade
 
@@ -137,6 +223,9 @@ class TradeMateBase(IStrategy):
             logger.critical(
                 "TradeMate refused live entries: %s", "; ".join(self._live_gate.errors)
             )
+            if not getattr(self, "_preflight_alerted", False):
+                self._preflight_alerted = True
+                self._alert(self._error_text("; ".join(self._live_gate.errors)))
 
     def _live_entries_blocked(self) -> bool:
         if not self._is_live_run():
@@ -150,7 +239,11 @@ class TradeMateBase(IStrategy):
         equity = self._equity()
         if equity <= 0:
             logger.error("TradeMate: equity is %s, risk engine not updated", equity)
+            if not getattr(self, "_equity_alerted", False):
+                self._equity_alerted = True
+                self._alert(self._error_text("equity is not positive"))
             return
+        self._equity_alerted = False
         if self._engine is None:
             if self._persist():
                 self._engine = RiskEngine.load_or_create(self.risk_config, self.state_path, equity, now)
@@ -161,6 +254,15 @@ class TradeMateBase(IStrategy):
             self._engine.update_equity(equity, now)
             if self._engine.halted and not was_halted:
                 logger.warning("TradeMate HALT: %s", self._engine.halt_reason)
+                from .telegram import format_halt
+
+                self._alert(
+                    format_halt(
+                        "crypto",
+                        self._engine.halt_reason,
+                        self.config.get("dry_run", True) is not False,
+                    )
+                )
         if self._persist():
             self._engine.save(self.state_path)
 
@@ -180,7 +282,7 @@ class TradeMateBase(IStrategy):
         if self._live_entries_blocked():
             logger.info("TradeMate rejected %s: live preflight did not pass", pair)
             return 0.0
-        decision = self._decide(pair, current_rate)
+        decision = self._decide(pair, current_rate, entry_tag)
         if not decision.allowed:
             logger.info("TradeMate rejected %s: %s", pair, "; ".join(decision.reasons))
             return 0.0
@@ -201,7 +303,7 @@ class TradeMateBase(IStrategy):
         if self._live_entries_blocked():
             logger.info("TradeMate blocked live entry %s: preflight did not pass", pair)
             return False
-        decision = self._decide(pair, rate)
+        decision = self._decide(pair, rate, entry_tag)
         if not decision.allowed:
             logger.info("TradeMate blocked entry %s: %s", pair, "; ".join(decision.reasons))
             return False
@@ -215,15 +317,38 @@ class TradeMateBase(IStrategy):
                 decision.notional,
             )
             return False
+        if decision.allowed:
+            from .telegram import entry_gate
+
+            gate = entry_gate(
+                "crypto",
+                pair,
+                decision.notional,
+                self._pending.get(pair, (0.0, 0.0))[0],
+                self._pending.get(pair, (0.0, 0.0))[1],
+                None,
+                self._utc(current_time),
+            )
+            if gate == "cancel":
+                logger.info("TradeMate cancelled %s: approval timed out", pair)
+                return False
+            if gate.startswith("hold"):
+                logger.info("TradeMate holding %s for %s", pair, gate)
+                return False
         return True
 
     def order_filled(self, pair: str, trade: Trade, order, current_time: datetime, **kwargs) -> None:
-        if order.ft_order_side != trade.entry_side or trade.get_custom_data("stop") is not None:
+        exiting = order.ft_order_side != trade.entry_side
+        if exiting:
+            self._alert_exit(trade)
+            return
+        if trade.get_custom_data("stop") is not None:
             return
         levels = self._pending.pop(pair, None)
         if levels:
             trade.set_custom_data("stop", levels[0])
             trade.set_custom_data("target", levels[1])
+        self._alert_entry(trade)
 
     def custom_stoploss(
         self,

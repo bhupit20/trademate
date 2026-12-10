@@ -10,6 +10,42 @@ import type { Quote } from "../types";
 
 type Tab = "holding" | "whitelist" | "gainers" | "movers";
 
+function PnlLines({ stake }: { stake: string }) {
+  const { snapshot } = useBot();
+  const report = snapshot?.pnl;
+  if (!report) return null;
+  const currency = report.currency || stake;
+  return (
+    <div className="pnl-block">
+      <div className="pnl-lines">
+        <div>
+          <div className="stat-label">Gross</div>
+          <div className={pnlClass(report.gross)}>{formatSignedMoney(report.gross, currency)}</div>
+        </div>
+        <div>
+          <div className="stat-label">{report.fees_label || "Fees"}</div>
+          <div>{formatSignedMoney(-Math.abs(report.fees), currency)}</div>
+        </div>
+        {report.slippage ? (
+          <div>
+            <div className="stat-label">Slippage</div>
+            <div>{formatSignedMoney(-Math.abs(report.slippage), currency)}</div>
+          </div>
+        ) : null}
+        <div>
+          <div className="stat-label">Net</div>
+          <div className={pnlClass(report.net)}>{formatSignedMoney(report.net, currency)}</div>
+        </div>
+      </div>
+      <p className="tax-note">
+        Tax estimate {formatSignedMoney(-Math.abs(report.tax_estimate), currency)}
+        {report.tds_estimate ? ` · TDS estimate ${formatSignedMoney(-Math.abs(report.tds_estimate), currency)} (withholding)` : ""}
+        . {report.disclaimer || "Estimate, not tax advice."}
+      </p>
+    </div>
+  );
+}
+
 function held(pair: string, quotesReady: boolean, positions: { pair: string }[], balances: { currency: string; balance: number }[]): boolean {
   const base = splitPair(pair).base;
   if (positions.some((position) => position.pair === pair)) return true;
@@ -103,6 +139,7 @@ export function Overview() {
               {formatSignedMoney(pnl.abs, stake)} ({formatSignedPct(pnl.rel)})
             </span>
           </div>
+          <PnlLines stake={stake} />
         </div>
         <div className="value-actions">
           <button type="button" className="btn-line" disabled={busy} onClick={() => void pause()}>
@@ -111,8 +148,8 @@ export function Overview() {
           <button type="button" className="btn-line" disabled={busy} onClick={askStop}>
             Stop
           </button>
-          <button type="button" className="btn-line" disabled={busy} onClick={askKill}>
-            Kill switch
+          <button type="button" className="btn-stopall" disabled={busy} onClick={askKill}>
+            Stop all
           </button>
         </div>
       </section>

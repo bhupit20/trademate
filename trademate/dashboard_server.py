@@ -66,20 +66,26 @@ def safe_static_path(root: Path, url_path: str) -> Path | None:
     return None
 
 
-def route_proxy(path: str, crypto_upstream: str, stocks_upstream: str) -> tuple[str, str]:
-    """Send ``/stocks-api`` to the stock engine and ``/api`` to the crypto bot.
+def route_proxy(
+    path: str,
+    crypto_upstream: str,
+    stocks_upstream: str,
+    signals_upstream: str = "http://127.0.0.1:8083",
+) -> tuple[str, str]:
+    """Send each browser prefix to the matching local process.
 
-    The browser calls ``/stocks-api/api/v1/...``. Stripping the ``/stocks-api``
-    prefix leaves ``/api/v1/...`` for the stock process.
+    ``/stocks-api`` and ``/signals-api`` are stripped. ``/api`` stays as it is
+    for the crypto bot.
     """
     base, _, query = path.partition("?")
-    if base == "/stocks-api" or base.startswith("/stocks-api/"):
-        rewritten = base[len("/stocks-api") :] or "/"
-        if not rewritten.startswith("/"):
-            rewritten = "/" + rewritten
-        if query:
-            rewritten = f"{rewritten}?{query}"
-        return stocks_upstream, rewritten
+    for prefix, upstream in (("/stocks-api", stocks_upstream), ("/signals-api", signals_upstream)):
+        if base == prefix or base.startswith(prefix + "/"):
+            rewritten = base[len(prefix) :] or "/"
+            if not rewritten.startswith("/"):
+                rewritten = "/" + rewritten
+            if query:
+                rewritten = f"{rewritten}?{query}"
+            return upstream, rewritten
     return crypto_upstream, path
 
 
@@ -116,7 +122,12 @@ def proxy_request(
     return status, kept, payload
 
 
-def make_handler(dist: Path, upstream: str, stocks_upstream: str = "http://127.0.0.1:8081"):
+def make_handler(
+    dist: Path,
+    upstream: str,
+    stocks_upstream: str = "http://127.0.0.1:8081",
+    signals_upstream: str = "http://127.0.0.1:8083",
+):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -143,7 +154,7 @@ def make_handler(dist: Path, upstream: str, stocks_upstream: str = "http://127.0
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length) if length else None
             headers = {key: value for key, value in self.headers.items()}
-            target, proxied = route_proxy(self.path, upstream, stocks_upstream)
+            target, proxied = route_proxy(self.path, upstream, stocks_upstream, signals_upstream)
             try:
                 status, response_headers, payload = proxy_request(
                     target, self.command, proxied, headers, body
@@ -167,7 +178,14 @@ def make_handler(dist: Path, upstream: str, stocks_upstream: str = "http://127.0
 
         def _dispatch(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path == "/api" or path.startswith("/api/") or path == "/stocks-api" or path.startswith("/stocks-api/"):
+            if (
+                path == "/api"
+                or path.startswith("/api/")
+                or path == "/stocks-api"
+                or path.startswith("/stocks-api/")
+                or path == "/signals-api"
+                or path.startswith("/signals-api/")
+            ):
                 self._serve_proxy()
             else:
                 self._serve_static()
@@ -188,10 +206,11 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8088,
     stocks_upstream: str = "http://127.0.0.1:8081",
+    signals_upstream: str = "http://127.0.0.1:8083",
 ) -> None:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("The dashboard server only binds to loopback.")
-    httpd = ThreadingHTTPServer((host, port), make_handler(dist, upstream, stocks_upstream))
+    httpd = ThreadingHTTPServer((host, port), make_handler(dist, upstream, stocks_upstream, signals_upstream))
     print(f"TradeMate dashboard at http://{host}:{port}  (bot API {upstream})")
     try:
         httpd.serve_forever()

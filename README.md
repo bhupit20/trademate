@@ -115,9 +115,9 @@ If you open the UI from a different origin than the proxy, add that origin to `a
 ]
 ```
 
-The risk panel reads `GET /api/v1/trademate/risk`, which TradeMate adds when the bot starts through `trademate-cli` or a TradeMate strategy. It reports capital deployed against the 50% cap, daily and weekly loss against their limits, and open positions against the cap. Start, pause (`stopbuy`), stop, force-exit, and the kill switch call the bot's own control endpoints. Force-exit and the kill switch ask for confirmation. The kill switch can market-exit every open position and then stop the bot.
+The risk panel reads `GET /api/v1/trademate/risk`, which TradeMate adds when the bot starts through `trademate-cli` or a TradeMate strategy. It reports capital deployed against the 50% cap, daily and weekly loss against their limits, and open positions against the cap. `GET /api/v1/trademate/pnl` reports gross, fees, and net after the estimated tax line. Pause and Resume in the top bar are per engine. **Stop all** asks for confirmation, then flattens open positions on both engines and stops both. A closed stock session is reported instead of a made-up fill.
 
-The dev server also proxies `/stocks-api` to the stock engine on `127.0.0.1:8081`. Use the **Crypto / Stocks** switch in the top bar. Crypto keeps using `/api`. Each market has its own sign-in and its own PAPER or LIVE badge.
+The dev server proxies `/api` to the crypto bot on `127.0.0.1:8080`, `/stocks-api` to the stock engine on `127.0.0.1:8081`, and `/signals-api` to the alerts process on `127.0.0.1:8083`. Use the **Crypto / Stocks** switch in the top bar. Crypto keeps using `/api`. Each market has its own sign-in and its own PAPER or LIVE badge. The **Signals** tab lists webhook signals.
 
 ## Stocks (NSE/BSE cash)
 
@@ -205,7 +205,7 @@ Live trading stays off until every line below is true. `config/config.stocks.pap
 
    Preflight calls `GET /v2/user/profile`. It must succeed. `TRADEMATE_STOCKS_LIVE_CONFIRM` must be the exact string `yes`. `UDAPI1221` refuses the start and prints the static-IP message. The example config boots in `initial_state: stopped`.
 8. Open the dashboard, select Stocks, and confirm the badge says **LIVE** and the session says **Market open** before you press Start.
-9. Keep the kill switch in reach. It market-exits open positions only while the cash session is open, then stops the engine.
+9. Keep **Stop all** in reach. It market-exits open positions only while the cash session is open, then stops the engine. Crypto is flattened in the same action.
 10. Scale only by editing the cap and restarting. Do not loosen the loss limits to get a trade through.
 
 ## Writing a strategy
@@ -279,7 +279,7 @@ Live trading is off unless you opt in. `config/config.dry-run.json` stays `dry_r
 
    `trademate-cli trade` runs the same checks and exits before the engine starts if they fail. `--dry-run` still forces paper mode.
 10. Open the dashboard and confirm the badge says **LIVE**. Then press Start.
-11. Keep the kill switch in reach. It stops the bot and, if you leave the box checked, market-exits every open position.
+11. Keep **Stop all** in reach. It flattens open crypto and stock positions, then stops both engines.
 12. Scale only after four clean weeks, by editing the cap and restarting. Do not loosen the loss limits to get a trade through.
 
 ## Walk-forward
@@ -290,9 +290,100 @@ The script's rule for "beats the baseline" is higher out-of-sample profit and pr
 
 Ran on 10 Dec 2026, V2 does not beat the baseline out of sample, so the dry-run default stays `TradeMateTrend` and the paper default stays `TradeMateStockTrend`. Crypto candles are Binance spot from 2021-01-01 through 2026-12-09. The year 10 Dec 2025 to 10 Dec 2026 reproduces the earlier baseline: 68 trades, 14.7% wins, -6.78%, 10.60% max drawdown, 0.65 profit factor. V2 on that year lost less (-2.24%, 2.24% drawdown, 18 trades) but its profit factor was worse (0.47 vs 0.65). From 2025-01-01 through 2026-12-09 the baseline made +1.97% (profit factor 1.05) and V2 made -5.09% (0.47). No Upstox token was available, so the stock result is Yahoo Finance 15-minute bars from 2026-09-11 to 2026-12-10, not the longer 119-trade sample. On that short book V2's out-of-sample run was 4 trades and -0.54% against the placeholder's 18 trades and -1.10%, with a worse profit factor (0.14 vs 0.34). `scripts/walkforward.sh` prints the full table.
 
+## Telegram
+
+Alerts are off until a token is set. The engines then trade exactly as before. One notifier sends the same text for both books: entry, exit, stop, risk halt, engine error or disconnect, a daily P&L summary, and a weekly summary. Stocks prints at 15:35 IST. Crypto prints at 23:55 IST. The weekly note is Sunday at 23:55 IST.
+
+### BotFather
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather) and send `/newbot`.
+2. Copy the token. Do not commit it and do not paste it into a log.
+3. Send any message to the new bot, then open `https://api.telegram.org/bot<token>/getUpdates` once and copy the numeric `chat.id`. That is the only chat the bot will answer.
+4. Put the two values in the environment or in gitignored `config/telegram.json` (start from `config/telegram.example.json`):
+
+   ```bash
+   export TELEGRAM_BOT_TOKEN="123456:replace-me"
+   export TELEGRAM_CHAT_ID="123456789"
+   ```
+
+   A freqtrade `telegram` block is read only when those two are empty. Leave `"enabled": false` in the freqtrade config so Freqtrade does not send a second copy. TradeMate sends the messages itself.
+
+5. Start the command loop. It also serves the webhook:
+
+   ```bash
+   trademate-cli alerts
+   ```
+
+   `trademate-cli trade` and `trademate-cli stocks paper` start the same loop in the background when a token or `TRADEMATE_WEBHOOK_SECRET` is set.
+
+Commands, and only from `TELEGRAM_CHAT_ID`: `/status`, `/pnl`, `/positions`, `/pause`, `/resume`, `/killswitch`, `/approve`. `/killswitch` asks you to reply `/killswitch confirm` within 60 seconds. That confirm flattens paper or live positions on both engines and stops both. `/pause crypto` and `/resume stocks` take one engine; without a name they act on both.
+
+Optional approval holds a trade whose notional is at or above a stake-currency limit until `/approve <id>`, or cancels it when the timer ends. In `config/telegram.json`:
+
+```json
+"approval_above": { "crypto": 200, "stocks": 50000 },
+"approval_timeout_seconds": 300
+```
+
+`TELEGRAM_APPROVAL_CRYPTO`, `TELEGRAM_APPROVAL_STOCKS`, and `TELEGRAM_APPROVAL_TIMEOUT` override the file. Leave the limits null to enter without a confirmation. This does not change the 50% cap, the loss halts, the 0.5% size, or the 1:3 rule.
+
+## P&L after costs
+
+`GET /api/v1/trademate/pnl` on each engine returns gross, fees, and net. The dashboard shows the same three figures.
+
+Stocks use the engine's charge model (brokerage, STT, exchange, SEBI, stamp, GST, DP). Slippage is already inside the paper fill. An extra line estimates tax: 30% of positive intraday (MIS) net as speculative business income, and 20% of positive delivery (CNC) net as listed-equity STCG. Cess is not included. The line is labelled **estimate, not tax advice**.
+
+Crypto shows exchange fees, estimated slippage from `trademate_risk.slippage_rate`, Indian VDA tax at 30% of each winning trade's price gain (losses are not netted), and 1% TDS on sale value. TDS is a withholding credit against the 30%, so net does not subtract it twice. That line is also an estimate, not tax advice.
+
+## Webhook signals
+
+`trademate-cli alerts` listens on `127.0.0.1:8083`.
+
+```http
+POST /webhook/signal
+Content-Type: application/json
+```
+
+```json
+{
+  "secret": "same-as-TRADEMATE_WEBHOOK_SECRET",
+  "engine": "stocks",
+  "symbol": "RELIANCE",
+  "side": "buy",
+  "sl": 2400,
+  "tp": 2800,
+  "product": "MIS"
+}
+```
+
+`engine` is `crypto` or `stocks`. `side` is `buy` or `sell` (`long` is accepted as buy; `short` is rejected). Crypto symbols are pairs (`BTC/USDT`). `product` is optional and only used for stocks (`MIS` or `CNC`). The secret is the body field `secret`, from `TRADEMATE_WEBHOOK_SECRET`. A wrong or missing secret is refused and is not written to the log.
+
+Every buy is passed through the Risk Engine: size comes from the stop, the reward must be at least 1:3 after costs, and the caps and halts still apply. A rejection includes the reason. The result is appended to `user_data/trademate/signals.json` and sent to Telegram. The same signal inside two minutes is a duplicate. More than 10 signals a minute on one engine is a rate limit. Live orders stay off unless `TRADEMATE_WEBHOOK_LIVE` is the exact string `yes`. Paper engines place the order. Crypto paper still needs `force_entry_enable: true` in the gitignored local config, as described under [Paper test entry (crypto)](#paper-test-entry-crypto). The strategy checks the webhook stop and target again, so the API flag does not skip the Risk Engine.
+
+### TradingView
+
+Create an alert on your chart. Set the webhook URL to a tunnel that reaches this machine if TradingView is not on localhost, or to `http://127.0.0.1:8083/webhook/signal` from a script on this machine. The alert message is the JSON above, with TradingView placeholders if you want them:
+
+```json
+{
+  "secret": "same-as-TRADEMATE_WEBHOOK_SECRET",
+  "engine": "crypto",
+  "symbol": "{{ticker}}",
+  "side": "buy",
+  "sl": {{plot_0}},
+  "tp": {{plot_1}}
+}
+```
+
+`{{ticker}}` must already look like `BTC/USDT`. A bare `BTCUSDT` is rejected.
+
+### Chartink
+
+In the Chartink alert, choose webhook and paste the same URL. The body cannot use Chartink's default text. Use a custom JSON body with the secret, `"engine": "stocks"`, the scan symbol, `buy` or `sell`, and numeric `sl` and `tp`. Map Chartink's symbol into `symbol`. Leave `product` as `MIS` for an intraday scan or `CNC` for delivery. Chartink will not show a fill until the Risk Engine accepts the signal; rejected scans appear on the Signals tab with the reason.
+
 ## Known limits
 
-- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect, Telegram setup.
+- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect.
 - The stock engine is long-only NSE/BSE cash. It does not trade F&O. Costs are a configurable approximation, not a contract note. Loss days use UTC, the same clock as the crypto Risk Engine (the boundary is 05:30 IST).
 - An extended Upstox token is enough for paper prices. Live orders need a daily OAuth token from the static IP on the Upstox app. `UDAPI1221` means that IP check failed.
 - Live crypto start is gated by `trademate-cli`. Starting the engine binary directly skips that gate. The strategy still blocks new live entries when the same checks fail.
@@ -307,7 +398,7 @@ Ran on 10 Dec 2026, V2 does not beat the baseline out of sample, so the dry-run 
 1. Real-data backtests and walk-forward testing of the first strategies.
 2. Watchdog process and limit cooling-off.
 3. Paper trading for four weeks or more, then a small live trial.
-4. Alerts, then performance monitoring per strategy. The dashboard is in `dashboard/`.
+4. Performance monitoring per strategy. Alerts, the kill switch, and the Signals tab are in the dashboard.
 
 ## License
 

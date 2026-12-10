@@ -12,6 +12,7 @@ import hmac
 import json
 import time
 from datetime import datetime
+from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from .calendar import IST
@@ -60,13 +61,22 @@ def _same(left: str, right: str) -> bool:
 
 
 class StockService:
-    def __init__(self, engine: StockEngine, username: str, password: str, jwt_secret: str) -> None:
+    def __init__(
+        self,
+        engine: StockEngine,
+        username: str,
+        password: str,
+        jwt_secret: str,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         if not username or not password or not jwt_secret:
             raise ValueError("The stock API needs a username, password, and jwt secret.")
         self.engine = engine
         self.username = username
         self.password = password
         self.jwt_secret = jwt_secret
+        self.clock = clock or (lambda: datetime.now(IST))
 
     def handle(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, dict | list]:
         parsed = urlparse(target)
@@ -97,6 +107,8 @@ class StockService:
             return 200, {"orders": self._open_orders()}
         if method == "GET" and path == "/api/v1/trademate/risk":
             return 200, self._risk()
+        if method == "GET" and path == "/api/v1/trademate/pnl":
+            return 200, self._pnl()
         if method == "GET" and path == "/api/v1/pair_candles":
             pair = (query.get("pair") or [""])[0]
             timeframe = (query.get("timeframe") or [self.engine.config.timeframe])[0]
@@ -348,6 +360,21 @@ class StockService:
             "error": None,
         }
 
+    def _pnl(self) -> dict:
+        from trademate.pnl import Leg, stock_pnl
+
+        legs = [
+            Leg(trade.product, trade.quantity, trade.entry, trade.exit, trade.costs)
+            for trade in self.engine.account.closed
+        ]
+        unrealized = 0.0
+        for pos in self.engine.account.positions_list():
+            mark = self.engine.prices.get(pos.symbol, pos.entry)
+            unrealized += (mark - pos.entry) * pos.quantity - pos.costs_in
+        report = stock_pnl(legs, unrealized_gross=unrealized).to_dict()
+        report["dry_run"] = self.engine.config.dry_run
+        return report
+
     def _candles(self, pair: str, timeframe: str, limit: int) -> dict:
         symbol = pair.split("/")[0].upper()
         try:
@@ -383,13 +410,15 @@ class StockService:
         symbol = pair.split("/")[0].strip().upper()
         if not symbol:
             return 400, {"detail": "pair is required"}
-        stop = payload.get("stop")
-        target = payload.get("target")
+        stop = payload.get("stop") if payload.get("stop") is not None else payload.get("sl")
+        target = payload.get("target") if payload.get("target") is not None else payload.get("tp")
+        product = payload.get("product")
         message = self.engine.force_entry(
             symbol,
-            datetime.now(IST),
+            self.clock(),
             stop=float(stop) if stop is not None else None,
             target=float(target) if target is not None else None,
+            product=str(product) if product else None,
         )
         if message:
             status = 403 if message.startswith("Force entry is refused in live") else 409
@@ -406,7 +435,7 @@ class StockService:
         trade_id = str(payload.get("tradeid") or payload.get("trade_id") or "")
         if not trade_id:
             return 400, {"detail": "tradeid is required"}
-        message = self.engine.force_exit(trade_id, datetime.now(IST))
+        message = self.engine.force_exit(trade_id, self.clock())
         if message:
             return 409, {"detail": message}
         return 200, {"status": "ok"}

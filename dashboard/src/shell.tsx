@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 import { useBot } from "./bot";
 import { Dialog, Icon, Mark, ModeBadge } from "./components";
+import { pauseEngine, resumeEngine, stopAll, useEnginePanel } from "./controls";
 import { isLive, normalizeState, titleCase } from "./format";
 import { MarketSwitch, useMarket } from "./market";
 import type { Trade } from "./types";
@@ -36,7 +37,35 @@ const NAV: NavItem[] = [
   },
   { to: "/markets", label: "Markets", icon: "markets" },
   { to: "/risk", label: "Risk", icon: "risk" },
+  { to: "/signals", label: "Signals", icon: "signals" },
 ];
+
+function EngineButtons({
+  label,
+  view,
+  busy,
+  onPause,
+  onResume,
+}: {
+  label: string;
+  view: { state: string; signedIn: boolean };
+  busy: boolean;
+  onPause: () => void;
+  onResume: () => void;
+}) {
+  const running = view.state === "running";
+  return (
+    <div className="engine-toggle" aria-label={`${label} controls`}>
+      <strong>{label}</strong>
+      <button type="button" className="btn-line" disabled={busy || !view.signedIn || !running} onClick={onPause}>
+        Pause
+      </button>
+      <button type="button" className="btn-line" disabled={busy || !view.signedIn || running} onClick={onResume}>
+        Resume
+      </button>
+    </div>
+  );
+}
 
 function SideItem({ item }: { item: NavItem }) {
   const location = useLocation();
@@ -97,14 +126,14 @@ export function Shell() {
   const snapshot = bot.snapshot;
   const live = isLive(snapshot?.config?.dry_run, snapshot?.risk?.dry_run);
   const state = normalizeState(snapshot?.config?.state);
-  const [pending, setPending] = useState<null | { kind: "stop" } | { kind: "kill" } | { kind: "exit"; trade: Trade }>(null);
-  const [exitAll, setExitAll] = useState(true);
+  const [pending, setPending] = useState<null | { kind: "stop" } | { kind: "stopall" } | { kind: "exit"; trade: Trade }>(null);
+  const engines = useEnginePanel();
   const stateLabel =
     state === "running" ? "Running" : state === "paused" ? "Paused" : state === "stopped" ? "Stopped" : "Connecting";
 
   const controls: PageControls = {
     askStop: () => setPending({ kind: "stop" }),
-    askKill: () => setPending({ kind: "kill" }),
+    askKill: () => setPending({ kind: "stopall" }),
     askExit: (trade) => setPending({ kind: "exit", trade }),
   };
 
@@ -130,6 +159,9 @@ export function Shell() {
             <NavLink to="/risk" className={({ isActive }) => (isActive ? "top-link active" : "top-link")}>
               Risk
             </NavLink>
+            <NavLink to="/signals" className={({ isActive }) => (isActive ? "top-link active" : "top-link")}>
+              Signals
+            </NavLink>
           </nav>
         </div>
         <div className="topnav-right">
@@ -140,24 +172,22 @@ export function Shell() {
           ) : null}
           <ModeBadge live={live} />
           <span className={`state-pill state-${state}`}>{stateLabel}</span>
-          {state === "running" ? null : (
-            <button
-              type="button"
-              className="btn-yellow"
-              disabled={bot.busy}
-              onClick={() => void (state === "paused" ? bot.resume() : bot.start())}
-            >
-              {state === "paused" ? "Resume" : "Start"}
-            </button>
-          )}
-          <button type="button" className="btn-line" disabled={bot.busy || state !== "running"} onClick={() => void bot.pause()}>
-            Pause
-          </button>
-          <button type="button" className="btn-line" disabled={bot.busy || state === "stopped"} onClick={controls.askStop}>
-            Stop
-          </button>
-          <button type="button" className="btn-line danger-text" disabled={bot.busy} onClick={controls.askKill}>
-            Kill switch
+          <EngineButtons
+            label="Crypto"
+            view={engines.crypto}
+            busy={engines.busy}
+            onPause={() => void engines.run(() => pauseEngine("crypto"))}
+            onResume={() => void engines.run(() => resumeEngine("crypto"))}
+          />
+          <EngineButtons
+            label="Stocks"
+            view={engines.stocks}
+            busy={engines.busy}
+            onPause={() => void engines.run(() => pauseEngine("stocks"))}
+            onResume={() => void engines.run(() => resumeEngine("stocks"))}
+          />
+          <button type="button" className="btn-stopall" disabled={engines.busy} onClick={controls.askKill}>
+            Stop all
           </button>
           <button type="button" className="btn-line" onClick={logout}>
             Sign out
@@ -176,6 +206,14 @@ export function Shell() {
           {snapshot?.config?.account_message ? (
             <div className="banner warn" role="status">
               {snapshot.config.account_message}
+            </div>
+          ) : null}
+          {engines.notice ? (
+            <div className="banner warn" role="status">
+              <span>{engines.notice}</span>
+              <button type="button" onClick={() => engines.setNotice(null)}>
+                Dismiss
+              </button>
             </div>
           ) : null}
           {bot.actionError ? (
@@ -209,22 +247,21 @@ export function Shell() {
           <p>Open positions stay on the book and are not managed until you start again.</p>
         </Dialog>
       ) : null}
-      {pending?.kind === "kill" ? (
+      {pending?.kind === "stopall" ? (
         <Dialog
-          title="Kill switch"
-          confirmLabel={exitAll ? "Exit all and stop" : "Stop"}
+          title="Stop all?"
+          confirmLabel="Stop all"
           danger
-          busy={bot.busy}
+          busy={engines.busy}
           onClose={() => setPending(null)}
           onConfirm={() => {
-            void bot.kill(exitAll).finally(() => setPending(null));
+            void engines.run(() => stopAll()).finally(() => setPending(null));
           }}
         >
-          <p>This stops the bot. Market-exiting closes every open position at the current price.</p>
-          <label className="check">
-            <input type="checkbox" checked={exitAll} onChange={(event) => setExitAll(event.target.checked)} />
-            Market-exit every open position
-          </label>
+          <p>
+            This flattens every open paper or live position on crypto and on stocks, then stops both engines. A market
+            that is closed reports that instead of inventing a fill.
+          </p>
         </Dialog>
       ) : null}
       {pending?.kind === "exit" ? (

@@ -10,6 +10,7 @@ import { Orders } from "./pages/Orders";
 import { Overview } from "./pages/Overview";
 import { Positions } from "./pages/Positions";
 import { Risk } from "./pages/Risk";
+import { Signals } from "./pages/Signals";
 import { Shell } from "./shell";
 
 function RequireAuth() {
@@ -36,6 +37,7 @@ export function App() {
           <Route path="history" element={<History />} />
           <Route path="markets" element={<Markets />} />
           <Route path="risk" element={<Risk />} />
+          <Route path="signals" element={<Signals />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

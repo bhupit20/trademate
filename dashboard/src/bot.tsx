@@ -5,7 +5,7 @@ import { ApiError } from "./api";
 import { useAuth } from "./auth";
 import { changeOver, parseCandles, splitPair } from "./format";
 import { useMarket } from "./market";
-import type { Balance, BotSnapshot, Daily, Order, Quote, RiskSnapshot, ShowConfig, Trade, Whitelist } from "./types";
+import type { Balance, BotSnapshot, Daily, Order, PnlReport, Quote, RiskSnapshot, ShowConfig, Trade, Whitelist } from "./types";
 
 interface BotValue {
   snapshot: BotSnapshot | null;
@@ -35,6 +35,7 @@ const EMPTY: BotSnapshot = {
   risk: null,
   riskMissing: false,
   errors: [],
+  pnl: null,
 };
 
 function asTrades(value: unknown): Trade[] {
@@ -67,7 +68,7 @@ export function BotProvider({ children }: { children: ReactNode }) {
       market === "stocks"
         ? settle(client.get<{ orders?: Order[] }>("/api/v1/orders"))
         : Promise.resolve({ ok: false as const, error: new ApiError(0, "") });
-    const [config, balance, status, trades, daily, whitelist, risk, orders] = await Promise.all([
+    const [config, balance, status, trades, daily, whitelist, risk, orders, pnl] = await Promise.all([
       settle(client.get<ShowConfig>("/api/v1/show_config")),
       settle(client.get<Balance>("/api/v1/balance")),
       settle(client.get<unknown>("/api/v1/status")),
@@ -76,6 +77,7 @@ export function BotProvider({ children }: { children: ReactNode }) {
       settle(client.get<Whitelist>("/api/v1/whitelist")),
       settle(client.get<RiskSnapshot>("/api/v1/trademate/risk")),
       ordersCall,
+      settle(client.get<PnlReport>("/api/v1/trademate/pnl")),
     ]);
     const errors: string[] = [];
     if (!config.ok) errors.push(config.error.message);
@@ -92,6 +94,7 @@ export function BotProvider({ children }: { children: ReactNode }) {
       riskMissing,
       errors,
       orders: orders.ok ? orders.value.orders ?? [] : undefined,
+      pnl: pnl.ok ? pnl.value : null,
     });
   }, [client, market]);
 

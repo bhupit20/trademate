@@ -60,6 +60,14 @@ export function Icon({ name }: { name: string }) {
       </svg>
     );
   }
+  if (name === "signals") {
+    return (
+      <svg {...props}>
+        <path d="M4 6h16M4 12h10M4 18h13" />
+        <path d="M16 16l4 2-4 2" />
+      </svg>
+    );
+  }
   if (name === "markets") {
     return (
       <svg {...props}>
