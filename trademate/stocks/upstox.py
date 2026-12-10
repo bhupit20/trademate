@@ -32,12 +32,19 @@ import urllib.request
 from typing import Callable
 from urllib.parse import quote, urlencode
 
+from trademate import __version__
+
 from . import EXTENDED_LIVE_HINT, STATIC_IP_MESSAGE
 
 API = "https://api.upstox.com"
 HFT = "https://api-hft.upstox.com"
 AUTH_DIALOG = f"{API}/v2/login/authorization/dialog"
 TOKEN_URL = f"{API}/v2/login/authorization/token"
+USER_AGENT = f"TradeMate/{__version__} (+https://github.com/bhupit20/trademate)"
+CLOUDFLARE_MESSAGE = (
+    "Cloudflare blocked the Upstox request (error 1010: access denied). "
+    "TradeMate sends its own user agent on every call. If this continues, Cloudflare is still refusing this network."
+)
 
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, bytes]]
 
@@ -53,8 +60,14 @@ class UpstoxError(Exception):
     def static_ip_blocked(self) -> bool:
         return self.code == "UDAPI1221"
 
+    @property
+    def cloudflare_blocked(self) -> bool:
+        return self.code == "CF1010"
+
     @classmethod
     def from_body(cls, status: int, text: str) -> "UpstoxError":
+        if is_cloudflare_block(status, text):
+            return cls(status, CLOUDFLARE_MESSAGE, "CF1010", text)
         code = None
         message = text[:400] or f"Upstox HTTP {status}"
         try:
@@ -77,8 +90,28 @@ class UpstoxError(Exception):
         return cls(status, message, code, text)
 
 
+def with_upstox_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    """Accept JSON and identify TradeMate. urllib's default agent is blocked by Cloudflare 1010."""
+    out = dict(headers or {})
+    lower = {key.lower() for key in out}
+    if "accept" not in lower:
+        out["Accept"] = "application/json"
+    if "user-agent" not in lower:
+        out["User-Agent"] = USER_AGENT
+    return out
+
+
+def is_cloudflare_block(status: int, text: str) -> bool:
+    if status != 403 or not text:
+        return False
+    lowered = text.lower()
+    if "1010" in text and ("cloudflare" in lowered or "access denied" in lowered or "error code" in lowered):
+        return True
+    return "error 1010" in lowered or "error code: 1010" in lowered
+
+
 def urllib_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float) -> tuple[int, bytes]:
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    request = urllib.request.Request(url, data=body, headers=with_upstox_headers(headers), method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read()
@@ -130,7 +163,7 @@ class UpstoxClient:
         form: dict | None = None,
         auth: bool = True,
     ) -> dict:
-        headers = {"Accept": "application/json"}
+        headers = with_upstox_headers({})
         body: bytes | None = None
         if auth:
             if not self.access_token:
@@ -321,6 +354,8 @@ def probe_account(client: UpstoxClient) -> str:
     except UpstoxError as exc:
         if exc.static_ip_blocked:
             return STATIC_IP_MESSAGE
+        if exc.cloudflare_blocked:
+            return str(exc)
         return ""
     except Exception:
         return ""

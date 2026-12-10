@@ -10,13 +10,14 @@ from pathlib import Path
 
 from . import STATIC_IP_MESSAGE
 from .auth import login
+from .logsetup import configure_stock_logging
 from .backtest import load_candle_file, run_backtest
 from .config import load_config
 from .instruments import NSE_MASTER_URL, InstrumentBook, parse_master
 from .runtime import build_engine, check_live, ensure_api_login
 from .server import serve
 from .service import StockService
-from .upstox import urllib_transport
+from .upstox import CLOUDFLARE_MESSAGE, is_cloudflare_block, urllib_transport
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +78,8 @@ def _login(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace, *, live: bool) -> int:
+    log_path = configure_stock_logging()
+    print(f"Stock engine log: {log_path}", flush=True)
     config = load_config(args.config, os.environ)
     config.dry_run = not live
     if live:
@@ -135,6 +138,10 @@ def _instruments(args: argparse.Namespace) -> int:
     book = InstrumentBook.load(args.out)
     if args.download:
         status, raw = urllib_transport("GET", NSE_MASTER_URL, {"Accept": "application/json"}, None, 60)
+        text = raw.decode("utf-8", errors="replace")
+        if is_cloudflare_block(status, text):
+            print(CLOUDFLARE_MESSAGE, file=sys.stderr)
+            return 1
         if status >= 400:
             print(f"Could not download the instrument master (HTTP {status}).", file=sys.stderr)
             return 1

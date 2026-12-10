@@ -71,9 +71,9 @@ def serve(engine: StockEngine, service: StockService, host: str = "127.0.0.1", p
 
     worker = threading.Thread(target=loop, name="trademate-stocks", daemon=True)
     worker.start()
-    print(f"TradeMate stocks API at http://{host}:{port}  ({'paper' if engine.config.dry_run else 'live'})")
+    print(f"TradeMate stocks API at http://{host}:{port}  ({'paper' if engine.config.dry_run else 'live'})", flush=True)
     if engine.account_message:
-        print(engine.account_message)
+        print(engine.account_message, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -103,13 +103,13 @@ The dev server also proxies `/stocks-api` to the stock engine on `127.0.0.1:8081
 Freqtrade does not trade Indian equities. `trademate/stocks` is a separate process. It reuses `RiskEngine` (50% deployed, 2% daily halt, 4% weekly halt, 0.5% risk per trade, minimum 1:3, three positions, 20% per name) in INR. The placeholder strategy is `TradeMateStockTrend` on RELIANCE, TCS, HDFCBANK, INFY, and ICICIBANK. It is not an edge.
 
 ```bash
-trademate-cli stocks paper      # default. Simulated fills, real Upstox prices when a token is present
+PYTHONUNBUFFERED=1 trademate-cli stocks paper      # default. Simulated fills, real Upstox prices when a token is present
 trademate-cli stocks backtest --symbol RELIANCE --candles candles.json
 trademate-cli stocks login      # daily OAuth, after the app below exists
 trademate-cli stocks live       # refused until the checklist passes
 ```
 
-Paper mode starts a local API on `127.0.0.1:8081`. The username and password are written to gitignored `config/stocks-api-login.txt`. Sign in on the dashboard with **Stocks** selected and the API base left blank.
+Paper mode starts a local API on `127.0.0.1:8081`. The username and password are written to gitignored `config/stocks-api-login.txt`. Sign in on the dashboard with **Stocks** selected and the API base left blank. Lines are written to `user_data/logs/stocks.log` and flushed on every record. `PYTHONUNBUFFERED=1` keeps the terminal output from sitting in a block buffer. Every Upstox request sends `Accept: application/json` and `User-Agent: TradeMate/<version> (+https://github.com/bhupit20/trademate)`. If Cloudflare answers with error 1010, the CLI and the dashboard say so instead of only showing prices as offline.
 
 ### Upstox app
 

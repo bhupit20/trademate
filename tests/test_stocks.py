@@ -27,7 +27,8 @@ from trademate.stocks.server import serve
 from trademate.stocks.service import StockService
 from trademate.stocks.strategy import Candle, Proposal, TrendStrategy, crossed_above
 from trademate.stocks.tokens import daily_expiry, resolve_token, save_oauth_token, token_is_current
-from trademate.stocks.upstox import HFT, UpstoxClient, UpstoxError, authorization_url, probe_account
+from trademate.stocks.logsetup import configure_stock_logging
+from trademate.stocks.upstox import CLOUDFLARE_MESSAGE, HFT, USER_AGENT, UpstoxClient, UpstoxError, authorization_url, probe_account
 
 MORNING = datetime(2026, 12, 9, 10, 0, tzinfo=IST)
 
@@ -494,6 +495,70 @@ def test_placeholder_backtest_and_trend_crossover():
     assert result.trades
     assert result.trades[0].costs > 0
     assert result.ending_equity != result.starting_equity
+
+
+def test_upstox_requests_send_a_user_agent_and_cloudflare_1010_is_named():
+    seen: list[dict[str, str]] = []
+
+    def transport(method, url, headers, body, timeout):
+        del method, body, timeout
+        seen.append(headers)
+        if "authorization/token" in url:
+            return 200, b'{"access_token":"issued"}'
+        return 401, b'{"status":"error","errors":[{"errorCode":"UDAPI100050","message":"Invalid token"}]}'
+
+    client = UpstoxClient("token-value", transport=transport)
+    with pytest.raises(UpstoxError):
+        client.ltp(["NSE_EQ|INE002A01018"])
+    issued = client.exchange_code(
+        code="auth-code",
+        client_id="app-key",
+        client_secret="not-logged",
+        redirect_uri="http://127.0.0.1:8082/callback",
+    )
+    assert issued["access_token"] == "issued"
+    assert len(seen) == 2
+    for headers in seen:
+        assert headers["Accept"] == "application/json"
+        assert headers["User-Agent"] == USER_AGENT
+        assert headers["User-Agent"].startswith("TradeMate/")
+    blocked = UpstoxError.from_body(403, "error code: 1010")
+    assert blocked.cloudflare_blocked
+    assert str(blocked) == CLOUDFLARE_MESSAGE
+    html = UpstoxError.from_body(403, "<html>Cloudflare Error 1010 Access denied</html>")
+    assert html.cloudflare_blocked
+
+
+def test_cloudflare_block_marks_prices_offline(tmp_path):
+    class Blocked:
+        def ltp_symbols(self, symbols):
+            del symbols
+            raise UpstoxError.from_body(403, "error code: 1010")
+
+        def candles(self, symbol, timeframe, limit):
+            del symbol, timeframe, limit
+            return []
+
+    engine = make_engine(tmp_path, market=Blocked())
+    engine.step(MORNING)
+    assert engine.market_data == "offline"
+    assert engine.account_message == CLOUDFLARE_MESSAGE
+    assert engine.account.positions_list() == []
+
+
+def test_stock_log_flushes_each_line(tmp_path):
+    import logging
+
+    path = tmp_path / "stocks.log"
+    configure_stock_logging(path)
+    log = logging.getLogger("trademate.stocks")
+    try:
+        log.info("price loop")
+        assert "price loop" in path.read_text(encoding="utf-8")
+    finally:
+        for handler in list(log.handlers):
+            handler.close()
+            log.removeHandler(handler)
 
 
 def test_instrument_master_parse_accepts_bod_rows():

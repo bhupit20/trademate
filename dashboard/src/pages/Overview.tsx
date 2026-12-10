@@ -135,8 +135,8 @@ export function Overview() {
         </div>
         {config?.market_data === "offline" && market === "stocks" ? (
           <p className="hint">
-            No Upstox prices yet. Paper mode still runs. Add a token with trademate-cli stocks login, UPSTOX_ACCESS_TOKEN, or
-            ~/.trademate/upstox_access_token.
+            {config.account_message ||
+              "No Upstox prices yet. Paper mode still runs. Add a token with trademate-cli stocks login, UPSTOX_ACCESS_TOKEN, or ~/.trademate/upstox_access_token."}
           </p>
         ) : null}
         {rows.length === 0 ? (
