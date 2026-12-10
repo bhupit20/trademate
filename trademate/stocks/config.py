@@ -40,6 +40,9 @@ class StocksConfig:
     max_stop_pct: float = 0.10
     slippage_rate: float = 0.0005
     initial_state: str = "stopped"
+    # Manual test orders. Paper mode allows them. Live mode refuses them
+    # unless this is explicitly true. The Risk Engine still applies.
+    force_entry_enable: bool = False
     fast_ema: int = 9
     slow_ema: int = 21
     preopen: str = "09:00"
@@ -96,6 +99,7 @@ def load_config(path: str | Path, environ: Mapping[str, str] | None = None) -> S
         max_stop_pct=float(payload.get("max_stop_pct") or 0.10),
         slippage_rate=float(payload.get("slippage_rate") if payload.get("slippage_rate") is not None else risk_raw.get("slippage_rate", 0.0005)),
         initial_state=str(payload.get("initial_state") or "stopped"),
+        force_entry_enable=payload.get("force_entry_enable") is True,
         fast_ema=int(payload.get("fast_ema") or 9),
         slow_ema=int(payload.get("slow_ema") or 21),
         preopen=str(market.get("preopen") or "09:00"),

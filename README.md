@@ -50,12 +50,33 @@ trademate-cli list-strategies --config config/config.dry-run.json --userdir user
 The exchange in the config (`binance`) is a placeholder. Pick one you can legally use first.
 
 ```bash
-trademate-cli download-data   --config config/config.dry-run.json --userdir user_data -t 4h --days 1100
+trademate-cli download-data   --config config/config.dry-run.json --userdir user_data -t 4h 1d --timerange 20210101-
 trademate-cli backtesting     --config config/config.dry-run.json --userdir user_data --strategy TradeMateTrend
 trademate-cli trade           --config config/config.dry-run.json --userdir user_data --strategy TradeMateTrend
 ```
 
+`TradeMateTrend` is the running default. `TradeMateTrendV2` is a separate strategy (daily 200 EMA regime, 4h ADX filter, pullback entry). Pass `--strategy TradeMateTrendV2` to backtest it. Do not switch the default until an out-of-sample run beats the baseline. `scripts/walkforward.sh` reproduces that comparison.
+
 `trade` runs in dry-run mode (simulated money, real prices). The config contains no API keys. Do not trade live until a strategy passes backtest and at least four weeks of paper trading. Live start is refused unless the checks in [Go live](#go-live) pass.
+
+If `user_data/data` has corrupt candles, re-download with `--erase`:
+
+```bash
+trademate-cli download-data \
+  --config config/config.dry-run.json \
+  --userdir user_data \
+  -t 4h 1d \
+  --timerange 20210101- \
+  --erase
+```
+
+`--erase` deletes the stored candles for those pairs and timeframes before writing new ones. Use it when a file is truncated, prices do not match the exchange, or a backtest is full of impossible exits.
+
+`api.binance.com` answers HTTP 451 from some regions. `scripts/walkforward.sh --download` reads the public files at `data.binance.vision` instead, and `config/config.backtest-public.json` points the backtest's market metadata at `data-api.binance.vision`. That file does not change dry-run or live trading. Pass it as a second `--config` only when the main API is blocked.
+
+### Paper test entry (crypto)
+
+`config/config.dry-run.json` sets `force_entry_enable` to false, so an unattended dry-run will not accept a manual order. To send one test entry, copy that file to gitignored `config/config.local.json`, set `force_entry_enable` to true only in the copy, and start with both `--config` arguments. The bot API is `POST /api/v1/forceenter` with `{"pair":"BTC/USDT","side":"long"}`. Freqtrade still calls `confirm_trade_entry`, so the Risk Engine can reject the order. Put the flag back to false when you are done. Leave it false in the live config.
 
 ## Dashboard
 
@@ -105,11 +126,19 @@ Freqtrade does not trade Indian equities. `trademate/stocks` is a separate proce
 ```bash
 PYTHONUNBUFFERED=1 trademate-cli stocks paper      # default. Simulated fills, real Upstox prices when a token is present
 trademate-cli stocks backtest --symbol RELIANCE --candles candles.json
+trademate-cli stocks backtest --all --candles-dir user_data/data/stocks
+trademate-cli stocks backtest --all --candles-dir user_data/data/stocks --strategy TradeMateStockTrendV2
 trademate-cli stocks login      # daily OAuth, after the app below exists
 trademate-cli stocks live       # refused until the checklist passes
 ```
 
+`--all` runs the watchlist through one shared cash balance and one Risk Engine (the 50% cap, three positions, and the loss halts apply to the book). Repeat `--symbol` or pass a comma-separated list to choose a subset. The config strategy stays `TradeMateStockTrend`. `TradeMateStockTrendV2` adds an EMA 50 trend, session VWAP, a 1.5x volume check, skips the first 15 minutes, and requires the planned move to clear estimated charges. It is selected only with `--strategy`.
+
 Paper mode starts a local API on `127.0.0.1:8081`. The username and password are written to gitignored `config/stocks-api-login.txt`. Sign in on the dashboard with **Stocks** selected and the API base left blank. Lines are written to `user_data/logs/stocks.log` and flushed on every record. `PYTHONUNBUFFERED=1` keeps the terminal output from sitting in a block buffer. Every Upstox request sends `Accept: application/json` and `User-Agent: TradeMate/<version> (+https://github.com/bhupit20/trademate)`. If Cloudflare answers with error 1010, the CLI and the dashboard say so instead of only showing prices as offline.
+
+### Paper test entry (stocks)
+
+`POST /api/v1/forceenter` with `{"pair":"RELIANCE/INR","side":"long"}` opens one long in paper mode. The stop defaults to 2% and the target to 4R. The order still goes through the Risk Engine, so a halt, a full book, or a reward below 1:3 refuses it. Live mode returns 403 unless `force_entry_enable` is the boolean `true` in the stock config. The paper config and the live example leave that flag false. Do not set it on a live config except for an intentional test, and turn it off again after. The dashboard proxy accepts the same path under `/stocks-api`.
 
 ### Upstox app
 
@@ -252,6 +281,14 @@ Live trading is off unless you opt in. `config/config.dry-run.json` stays `dry_r
 10. Open the dashboard and confirm the badge says **LIVE**. Then press Start.
 11. Keep the kill switch in reach. It stops the bot and, if you leave the box checked, market-exits every open position.
 12. Scale only after four clean weeks, by editing the cap and restarting. Do not loosen the loss limits to get a trade through.
+
+## Walk-forward
+
+`scripts/walkforward.sh` (or `python3 scripts/walkforward.py`) downloads Binance 4h and 1d history from January 2021 and the stock history it can reach, then prints in-sample, out-of-sample, and monthly results for the baseline and V2. Add `--download` on a machine that does not already have candles. Crypto parameters are not searched. The stock split is the first two thirds of whatever history was fetched, then the last third. If no Upstox token is available the stock file is Yahoo Finance 15-minute data, which is only about 60 days; the report says that instead of pretending the sample is longer.
+
+The script's rule for "beats the baseline" is higher out-of-sample profit and profit factor, with max drawdown not more than 2 percentage points worse, and enough trades to read. A pass is not a reason to loosen the risk limits.
+
+Ran on 10 Dec 2026, V2 does not beat the baseline out of sample, so the dry-run default stays `TradeMateTrend` and the paper default stays `TradeMateStockTrend`. Crypto candles are Binance spot from 2021-01-01 through 2026-12-09. The year 10 Dec 2025 to 10 Dec 2026 reproduces the earlier baseline: 68 trades, 14.7% wins, -6.78%, 10.60% max drawdown, 0.65 profit factor. V2 on that year lost less (-2.24%, 2.24% drawdown, 18 trades) but its profit factor was worse (0.47 vs 0.65). From 2025-01-01 through 2026-12-09 the baseline made +1.97% (profit factor 1.05) and V2 made -5.09% (0.47). No Upstox token was available, so the stock result is Yahoo Finance 15-minute bars from 2026-09-11 to 2026-12-10, not the longer 119-trade sample. On that short book V2's out-of-sample run was 4 trades and -0.54% against the placeholder's 18 trades and -1.10%, with a worse profit factor (0.14 vs 0.34). `scripts/walkforward.sh` prints the full table.
 
 ## Known limits
 

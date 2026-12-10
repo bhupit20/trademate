@@ -18,7 +18,7 @@ from trademate.risk_engine import RiskEngine
 from .calendar import IST, MarketCalendar, Session
 from .config import StocksConfig
 from .ledger import MarketClosed, OrderRequest, PaperLedger
-from .strategy import Candle, Proposal, TrendStrategy
+from .strategy import Candle, Proposal, TrendStrategy, load_strategy
 
 _EPS = 1e-12
 logger = logging.getLogger("trademate.stocks.engine")
@@ -69,11 +69,7 @@ class StockEngine:
         self.market = market
         self.calendar = calendar
         self.risk = risk
-        self.strategy = strategy or TrendStrategy(
-            fast=config.fast_ema,
-            slow=config.slow_ema,
-            max_stop_pct=config.max_stop_pct,
-        )
+        self.strategy = strategy or load_strategy(config)
         self.account_message = account_message
         self.token_source = token_source
         self.token_extended = token_extended
@@ -101,6 +97,58 @@ class StockEngine:
     def step(self, now: datetime) -> None:
         with self.lock:
             self._step(now)
+
+    def force_entry(
+        self,
+        symbol: str,
+        now: datetime,
+        stop: float | None = None,
+        target: float | None = None,
+    ) -> str | None:
+        """Open one long for a paper test. Live is refused unless the flag is set.
+
+        The strategy signal is skipped. The session clock and the Risk Engine
+        are not. Returns an error string, or None when the order was accepted.
+        """
+        with self.lock:
+            if not self.config.dry_run and not self.config.force_entry_enable:
+                return (
+                    "Force entry is refused in live mode. "
+                    "Set force_entry_enable to true only for an intentional test."
+                )
+            symbol = symbol.upper()
+            if symbol not in self.config.watchlist:
+                return f"{symbol} is not on the watchlist."
+            session = self.calendar.status(now)
+            self.session = session
+            if session.phase != "regular":
+                return "Market is closed. NSE cash trades 09:15–15:30 IST."
+            if session.square_off_mis and self.config.product == "MIS":
+                return "MIS square-off has started. No new intraday entries."
+            self._refresh_prices()
+            self._mark_risk(now)
+            if self.risk.halted:
+                return self.risk.halt_reason
+            price = self.prices.get(symbol)
+            if price is None or price <= 0:
+                return f"No price for {symbol}."
+            fill = price * (1 + self.config.slippage_rate)
+            if stop is None or target is None:
+                distance = fill * 0.02
+                stop = fill - distance
+                target = fill + 4 * distance
+            self.last_reject = ""
+            self._enter(
+                symbol,
+                price,
+                Proposal(float(stop), float(target)),
+                now,
+                session,
+                self.account.notionals(),
+            )
+            if self.last_reject:
+                return self.last_reject
+            return None
 
     def force_exit(self, trade_id: str, now: datetime) -> str | None:
         with self.lock:
@@ -235,7 +283,7 @@ class StockEngine:
                 candles: list[Candle] = self.market.candles(symbol, self.config.timeframe, 200)
             except Exception:
                 candles = []
-            proposal = self.strategy.proposal(symbol, candles, price)
+            proposal = self.strategy.proposal(symbol, candles, price, now=now)
             if proposal is None:
                 continue
             self._enter(symbol, price, proposal, now, session, open_positions)

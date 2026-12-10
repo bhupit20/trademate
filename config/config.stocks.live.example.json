@@ -7,6 +7,7 @@
   "strategy": "TradeMateStockTrend",
   "product": "MIS",
   "initial_state": "stopped",
+  "force_entry_enable": false,
   "watchlist": ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK"],
   "state_dir": "user_data/trademate/stocks",
   "instruments_file": "config/instruments.nse.json",

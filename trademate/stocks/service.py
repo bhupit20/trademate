@@ -113,6 +113,8 @@ class StockService:
             return 200, {"status": "stopped"}
         if method == "POST" and path == "/api/v1/forceexit":
             return self._force_exit(body)
+        if method == "POST" and path == "/api/v1/forceenter":
+            return self._force_enter(body)
         return 404, {"detail": "Not found"}
 
     def _login(self, headers: dict[str, str]) -> tuple[int, dict]:
@@ -161,7 +163,8 @@ class StockService:
             "market_status": session.phase if session.phase != "regular" else "open",
             "market_label": session.label,
             "market_data": engine.market_data,
-            "placeholder_strategy": PLACEHOLDER,
+            "placeholder_strategy": bool(getattr(engine.strategy, "placeholder", PLACEHOLDER)),
+            "force_entry_enable": cfg.force_entry_enable,
             "account_message": engine.account_message or None,
             "token_source": engine.token_source or None,
             "token_extended": engine.token_extended,
@@ -367,6 +370,33 @@ class StockService:
                 ]
             )
         return {"columns": columns, "data": data, "pair": pair, "timeframe": timeframe}
+
+    def _force_enter(self, body: bytes) -> tuple[int, dict]:
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return 400, {"detail": "Expected JSON."}
+        side = str(payload.get("side") or "long").lower()
+        if side not in {"long", "buy"}:
+            return 400, {"detail": "TradeMate stocks are long-only."}
+        pair = str(payload.get("pair") or payload.get("symbol") or "")
+        symbol = pair.split("/")[0].strip().upper()
+        if not symbol:
+            return 400, {"detail": "pair is required"}
+        stop = payload.get("stop")
+        target = payload.get("target")
+        message = self.engine.force_entry(
+            symbol,
+            datetime.now(IST),
+            stop=float(stop) if stop is not None else None,
+            target=float(target) if target is not None else None,
+        )
+        if message:
+            status = 403 if message.startswith("Force entry is refused in live") else 409
+            return status, {"detail": message}
+        positions = [pos for pos in self.engine.account.positions_list() if pos.symbol == symbol]
+        quantity = positions[-1].quantity if positions else None
+        return 200, {"status": "ok", "pair": f"{symbol}/INR", "quantity": quantity}
 
     def _force_exit(self, body: bytes) -> tuple[int, dict]:
         try:
