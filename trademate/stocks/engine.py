@@ -280,8 +280,14 @@ class StockEngine:
                 continue
             if pos.stop is not None and mark <= pos.stop:
                 self._close(pos.symbol, mark, now, "stop")
-            elif pos.target is not None and mark >= pos.target:
+                continue
+            if pos.target is not None and mark >= pos.target:
                 self._close(pos.symbol, mark, now, "target")
+                continue
+            if getattr(self.account, "save", None) is None:
+                continue
+            self._paper_partial(pos, mark, now)
+            self._paper_ratchet(pos, mark)
 
     def _entries(self, now: datetime, session: Session) -> None:
         open_positions = self.account.notionals()
@@ -400,6 +406,12 @@ class StockEngine:
                     quantity=quantity,
                     stop=proposal.stop,
                     target=proposal.target,
+                    atr=proposal.atr,
+                    trail_atr=proposal.trail_atr,
+                    trail_start_r=proposal.trail_start_r,
+                    break_even_r=proposal.break_even_r,
+                    partial_r=proposal.partial_r,
+                    partial_fraction=proposal.partial_fraction,
                 ),
                 session.phase,
                 now,
@@ -411,3 +423,61 @@ class StockEngine:
         self.last_reject = ""
         open_positions[f"{symbol}/INR"] = fill * quantity
         self._emit(format_entry("stocks", symbol, quantity, fill, proposal.stop, proposal.target, self.config.dry_run))
+
+    def _paper_partial(self, pos, mark: float, now: datetime) -> None:
+        from trademate.exits import break_even_price, partial_shares
+
+        reduce = getattr(self.account, "reduce_symbol", None)
+        if not callable(reduce):
+            return
+        initial = pos.initial_stop if pos.initial_stop is not None else pos.stop
+        if initial is None:
+            return
+        quantity = partial_shares(
+            pos.quantity,
+            pos.entry,
+            float(initial),
+            mark,
+            pos.partial_r,
+            pos.partial_fraction,
+            bool(pos.partial_done),
+        )
+        if quantity < 1:
+            return
+        closed = reduce(pos.symbol, quantity, mark, now, "partial")
+        if closed is None:
+            return
+        locked = break_even_price(pos.entry, self.config.risk.fee_rate, self.config.slippage_rate)
+        if pos.stop is None or locked > pos.stop:
+            pos.stop = locked
+        pos.partial_done = True
+        self.account.save()
+
+    def _paper_ratchet(self, pos, mark: float) -> None:
+        from trademate.exits import advanced_stop
+
+        if pos.break_even_r is None and pos.trail_atr is None:
+            return
+        if pos.stop is None:
+            return
+        initial = float(pos.initial_stop if pos.initial_stop is not None else pos.stop)
+        peak = max(float(pos.peak or pos.entry), mark)
+        updated = advanced_stop(
+            entry=pos.entry,
+            initial_stop=initial,
+            current_stop=float(pos.stop),
+            peak=peak,
+            price=mark,
+            atr=pos.atr,
+            break_even_r=pos.break_even_r,
+            trail_atr=pos.trail_atr,
+            trail_start_r=pos.trail_start_r,
+            fee_rate=self.config.risk.fee_rate,
+            slippage=self.config.slippage_rate,
+        )
+        changed = updated > float(pos.stop) + 1e-12 or pos.peak != peak
+        pos.peak = peak
+        pos.initial_stop = initial
+        pos.stop = updated
+        if changed:
+            self.account.save()

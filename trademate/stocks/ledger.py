@@ -32,6 +32,15 @@ class Position:
     target: float | None
     opened_at: str
     costs_in: float
+    atr: float | None = None
+    initial_stop: float | None = None
+    peak: float | None = None
+    trail_atr: float | None = None
+    trail_start_r: float | None = None
+    break_even_r: float | None = None
+    partial_r: float | None = None
+    partial_fraction: float | None = None
+    partial_done: bool = False
 
 
 @dataclass
@@ -70,6 +79,12 @@ class RestingOrder:
     stop: float | None = None
     target: float | None = None
     trade_id: int | None = None
+    atr: float | None = None
+    trail_atr: float | None = None
+    trail_start_r: float | None = None
+    break_even_r: float | None = None
+    partial_r: float | None = None
+    partial_fraction: float | None = None
 
 
 @dataclass
@@ -82,6 +97,12 @@ class OrderRequest:
     limit_price: float | None = None
     stop: float | None = None
     target: float | None = None
+    atr: float | None = None
+    trail_atr: float | None = None
+    trail_start_r: float | None = None
+    break_even_r: float | None = None
+    partial_r: float | None = None
+    partial_fraction: float | None = None
 
 
 def _iso(now: datetime) -> str:
@@ -163,6 +184,42 @@ class PaperLedger:
             return None
         return self._sell(pos, mark, now, reason)
 
+    def reduce_symbol(self, symbol: str, quantity: int, mark: float, now: datetime, reason: str) -> ClosedTrade | None:
+        """Sell part of a paper position. The remainder stays open. Never sells the last share."""
+        pos = self.positions.get(symbol)
+        if pos is None or quantity < 1 or quantity >= pos.quantity:
+            return None
+        fill = mark * (1 - self.slippage)
+        fraction = quantity / pos.quantity
+        sold_costs = pos.costs_in * fraction
+        turnover = fill * quantity
+        bill = self.costs.breakdown(side="SELL", product=pos.product, turnover=turnover)
+        self.cash += turnover - bill.total
+        profit = (fill - pos.entry) * quantity - sold_costs - bill.total
+        stake = pos.entry * quantity
+        closed = ClosedTrade(
+            trade_id=pos.trade_id,
+            symbol=pos.symbol,
+            pair=pos.pair,
+            product=pos.product,
+            quantity=quantity,
+            entry=pos.entry,
+            exit=fill,
+            profit_abs=profit,
+            profit_pct=(profit / stake * 100) if stake else 0.0,
+            costs=sold_costs + bill.total,
+            opened_at=pos.opened_at,
+            closed_at=_iso(now),
+            exit_reason=reason,
+            stop=pos.stop,
+        )
+        pos.quantity -= quantity
+        pos.costs_in -= sold_costs
+        pos.partial_done = True
+        self.closed.append(closed)
+        self.save()
+        return closed
+
     def _park(self, request: OrderRequest, now: datetime) -> RestingOrder:
         order = RestingOrder(
             order_id=str(self._next_order),
@@ -180,6 +237,12 @@ class PaperLedger:
             is_open=True,
             stop=request.stop,
             target=request.target,
+            atr=request.atr,
+            trail_atr=request.trail_atr,
+            trail_start_r=request.trail_start_r,
+            break_even_r=request.break_even_r,
+            partial_r=request.partial_r,
+            partial_fraction=request.partial_fraction,
         )
         self._next_order += 1
         self.orders.append(order)
@@ -205,6 +268,15 @@ class PaperLedger:
             target=request.target,
             opened_at=_iso(now),
             costs_in=bill.total,
+            atr=request.atr,
+            initial_stop=request.stop,
+            peak=fill,
+            trail_atr=request.trail_atr,
+            trail_start_r=request.trail_start_r,
+            break_even_r=request.break_even_r,
+            partial_r=request.partial_r,
+            partial_fraction=request.partial_fraction,
+            partial_done=False,
         )
         self._next_trade += 1
         self.positions[request.symbol] = pos
@@ -260,6 +332,12 @@ class PaperLedger:
             quantity=order.quantity,
             stop=order.stop,
             target=order.target,
+            atr=order.atr,
+            trail_atr=order.trail_atr,
+            trail_start_r=order.trail_start_r,
+            break_even_r=order.break_even_r,
+            partial_r=order.partial_r,
+            partial_fraction=order.partial_fraction,
         )
         if order.side == "BUY":
             pos, fill = self._open_long(request, mark, now)

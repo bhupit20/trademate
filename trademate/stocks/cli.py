@@ -35,7 +35,11 @@ def main(argv: list[str] | None = None) -> int:
 
     backtest = sub.add_parser("backtest", help="Run a stock strategy on one or more symbols")
     backtest.add_argument("--config", default="config/config.stocks.paper.json")
-    backtest.add_argument("--strategy", default="", help="TradeMateStockTrend or TradeMateStockTrendV2")
+    backtest.add_argument(
+        "--strategy",
+        default="",
+        help="TradeMateStockTrend, TradeMateStockTrendV2, TradeMateStockDonchian, TradeMateStockRange, or TradeMateStockMomentum",
+    )
     backtest.add_argument("--symbol", action="append", default=[], help="Repeat or pass a comma-separated list")
     backtest.add_argument("--all", action="store_true", help="Backtest the whole watchlist as one portfolio")
     backtest.add_argument("--candles", default="", help="JSON file of candles for one symbol, or a multi-symbol object")

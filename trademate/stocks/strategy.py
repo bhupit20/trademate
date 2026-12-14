@@ -33,6 +33,13 @@ class Candle:
 class Proposal:
     stop: float
     target: float
+    # Optional exit plan. None keeps the original stop and target until one of them hits.
+    atr: float | None = None
+    trail_atr: float | None = None
+    trail_start_r: float | None = None
+    break_even_r: float | None = None
+    partial_r: float | None = None
+    partial_fraction: float | None = None
 
 
 def ema(values: list[float], period: int) -> list[float]:
@@ -113,6 +120,11 @@ def load_strategy(config):
             risk=config.risk,
             equity=min(config.starting_capital, float(config.risk.max_capital_quote or config.starting_capital)),
         )
+    if name in {"TradeMateStockDonchian", "TradeMateStockRange", "TradeMateStockMomentum"}:
+        from .strategy_candidates import build_stock_strategy
+
+        return build_stock_strategy(name, config)
     if name != NAME:
-        raise ValueError(f"Unknown stock strategy {name}. Use {NAME} or TradeMateStockTrendV2.")
+        known = "TradeMateStockTrend, TradeMateStockTrendV2, TradeMateStockDonchian, TradeMateStockRange, TradeMateStockMomentum"
+        raise ValueError(f"Unknown stock strategy {name}. Use {known}.")
     return TrendStrategy(config.fast_ema, config.slow_ema, max_stop_pct=config.max_stop_pct)

@@ -83,12 +83,18 @@ def test_published_risk_limits_are_unchanged():
     assert paper["strategy"] == "TradeMateStockTrend"
     assert paper["dry_run"] is True
     assert paper["force_entry_enable"] is False
+    assert paper["initial_state"] == "running"
     live = json.loads((ROOT / "config" / "config.stocks.live.example.json").read_text(encoding="utf-8"))
     assert live["strategy"] == "TradeMateStockTrend"
     assert live["force_entry_enable"] is False
+    assert live["initial_state"] == "stopped"
     dry = json.loads((ROOT / "config" / "config.dry-run.json").read_text(encoding="utf-8"))
     assert dry["dry_run"] is True
     assert dry["force_entry_enable"] is False
+    assert dry["initial_state"] == "running"
+    crypto_live = json.loads((ROOT / "config" / "config.live.example.json").read_text(encoding="utf-8"))
+    assert crypto_live["initial_state"] == "stopped"
+    assert crypto_live["dry_run"] is False
 
 
 def test_string_true_does_not_enable_live_force_entry(tmp_path):

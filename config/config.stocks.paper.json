@@ -6,7 +6,7 @@
   "timeframe": "15m",
   "strategy": "TradeMateStockTrend",
   "product": "MIS",
-  "initial_state": "stopped",
+  "initial_state": "running",
   "force_entry_enable": false,
   "watchlist": ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK"],
   "state_dir": "user_data/trademate/stocks",

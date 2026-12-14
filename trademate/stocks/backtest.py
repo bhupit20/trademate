@@ -113,6 +113,7 @@ def performance(result: BacktestResult) -> dict:
         "profit_factor": profit_factor,
         "starting_equity": starting,
         "ending_equity": result.ending_equity,
+        "fees": sum(trade.costs for trade in result.trades),
     }
 
 
@@ -142,12 +143,17 @@ def run_backtest(
         history.append(candle)
         risk.update_equity(mark_equity(candle.close), candle.time)
         if position is not None:
-            exit_price, reason = _exit_on_bar(position, candle, config)
+            exit_price, reason = _exit_on_bar(position, candle, config, strategy, history)
             if exit_price is not None:
                 cash, trade = _close(position, exit_price, reason, costs, cash, candle.time)
                 trades.append(trade)
                 position = None
                 risk.update_equity(cash, candle.time)
+            else:
+                cash, partial = _partial_on_bar(position, candle, costs, cash)
+                if partial is not None:
+                    trades.append(partial)
+                _ratchet(position, candle, config)
         if position is None and not risk.halted and index + 1 < len(candles) and _bar_allows_entry(candle, config):
             proposal = strategy.proposal(symbol, history, candle.close, now=candle.time)
             if proposal is not None:
@@ -224,8 +230,12 @@ def run_portfolio_backtest(
             if position is None:
                 continue
             candle = candles_by_symbol[symbol][index]
-            exit_price, reason = _exit_on_bar(position, candle, config)
+            exit_price, reason = _exit_on_bar(position, candle, config, strategy, histories[symbol])
             if exit_price is None:
+                cash, partial = _partial_on_bar(position, candle, costs, cash)
+                if partial is not None:
+                    trades.append(partial)
+                _ratchet(position, candle, config)
                 continue
             cash, trade = _close(position, exit_price, reason, costs, cash, candle.time)
             trades.append(trade)
@@ -297,6 +307,15 @@ def _try_open(
         "entry": fill,
         "stop": proposal.stop,
         "target": proposal.target,
+        "initial_stop": proposal.stop,
+        "peak": fill,
+        "atr": proposal.atr,
+        "trail_atr": proposal.trail_atr,
+        "trail_start_r": proposal.trail_start_r,
+        "break_even_r": proposal.break_even_r,
+        "partial_r": proposal.partial_r,
+        "partial_fraction": proposal.partial_fraction,
+        "partial_done": False,
         "costs_in": bill.total,
         "product": config.product,
         "opened_at": nxt.time,
@@ -340,7 +359,13 @@ def _bar_allows_entry(candle: Candle, config: StocksConfig) -> bool:
     return True
 
 
-def _exit_on_bar(position: dict, candle: Candle, config: StocksConfig) -> tuple[float | None, str]:
+def _exit_on_bar(
+    position: dict,
+    candle: Candle,
+    config: StocksConfig,
+    strategy=None,
+    history: list[Candle] | None = None,
+) -> tuple[float | None, str]:
     local = candle.time.astimezone(IST)
     intraday = not (local.hour == 0 and local.minute == 0)
     if intraday and config.product == "MIS":
@@ -353,7 +378,83 @@ def _exit_on_bar(position: dict, candle: Candle, config: StocksConfig) -> tuple[
         return position["stop"], "stop"
     if candle.high >= position["target"]:
         return position["target"], "target"
+    hook = getattr(strategy, "exit_reason", None) if strategy is not None else None
+    if callable(hook) and history is not None:
+        reason = hook(history, position)
+        if reason:
+            return candle.close, str(reason)
     return None, ""
+
+
+def _partial_on_bar(position: dict, candle: Candle, costs: CostConfig, cash: float) -> tuple[float, BacktestTrade | None]:
+    from trademate.exits import break_even_price, partial_shares
+
+    initial = float(position.get("initial_stop") or position["stop"])
+    quantity = partial_shares(
+        int(position["quantity"]),
+        float(position["entry"]),
+        initial,
+        candle.high,
+        position.get("partial_r"),
+        position.get("partial_fraction"),
+        bool(position.get("partial_done")),
+    )
+    if quantity < 1:
+        return cash, None
+    trigger = float(position["entry"]) + float(position["partial_r"]) * (float(position["entry"]) - initial)
+    if candle.high < trigger:
+        return cash, None
+    fill = trigger
+    fraction = quantity / position["quantity"]
+    sold_costs = position["costs_in"] * fraction
+    position["costs_in"] -= sold_costs
+    position["quantity"] -= quantity
+    position["partial_done"] = True
+    turnover = fill * quantity
+    bill = costs.breakdown(side="SELL", product=position.get("product", "MIS"), turnover=turnover)
+    cash += turnover - bill.total
+    profit = (fill - position["entry"]) * quantity - sold_costs - bill.total
+    locked = break_even_price(float(position["entry"]), 0.0, 0.0)
+    # The fee buffer is applied by the ratchet from the risk config. Locking at
+    # entry here keeps the runner from giving the partial back before that runs.
+    if locked > position["stop"]:
+        position["stop"] = locked
+    trade = BacktestTrade(
+        symbol=position.get("symbol", ""),
+        quantity=quantity,
+        entry=position["entry"],
+        exit=fill,
+        profit=profit,
+        costs=sold_costs + bill.total,
+        reason="partial",
+        opened_at=position.get("opened_at"),
+        closed_at=candle.time,
+    )
+    return cash, trade
+
+
+def _ratchet(position: dict, candle: Candle, config: StocksConfig) -> None:
+    from trademate.exits import advanced_stop
+
+    if position.get("break_even_r") is None and position.get("trail_atr") is None:
+        return
+    initial = float(position.get("initial_stop") or position["stop"])
+    peak = max(float(position.get("peak") or position["entry"]), candle.high)
+    position["peak"] = peak
+    position["initial_stop"] = initial
+    position["stop"] = advanced_stop(
+        entry=float(position["entry"]),
+        initial_stop=initial,
+        current_stop=float(position["stop"]),
+        peak=peak,
+        price=candle.high,
+        atr=position.get("atr"),
+        break_even_r=position.get("break_even_r"),
+        trail_atr=position.get("trail_atr"),
+        trail_start_r=position.get("trail_start_r"),
+        fee_rate=config.risk.fee_rate,
+        slippage=config.slippage_rate,
+    )
 
 
 def _close(
