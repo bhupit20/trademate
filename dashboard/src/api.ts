@@ -10,6 +10,11 @@ export class ApiError extends Error {
   }
 }
 
+// Caddy on the VPS uses Authorization for the browser password. Engine
+// credentials use this header. The dashboard server copies it back to
+// Authorization for the process on localhost.
+const ENGINE_AUTH = "X-TradeMate-Authorization";
+
 function basic(username: string, password: string): string {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
   let binary = "";
@@ -84,7 +89,7 @@ export class ApiClient {
     try {
       response = await fetch(this.url("/api/v1/token/login"), {
         method: "POST",
-        headers: { Authorization: `Basic ${basic(username, password)}` },
+        headers: { [ENGINE_AUTH]: `Basic ${basic(username, password)}` },
       });
     } catch {
       throw new ApiError(0, unreachable(this.base, true));
@@ -100,7 +105,7 @@ export class ApiClient {
     try {
       const response = await fetch(this.url("/api/v1/token/refresh"), {
         method: "POST",
-        headers: { Authorization: `Bearer ${this.refreshToken}` },
+        headers: { [ENGINE_AUTH]: `Bearer ${this.refreshToken}` },
       });
       if (!response.ok) return false;
       const body = (await response.json()) as { access_token: string };
@@ -113,7 +118,7 @@ export class ApiClient {
 
   private async authorized(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
     const headers = new Headers(init.headers);
-    if (this.access) headers.set("Authorization", `Bearer ${this.access}`);
+    if (this.access) headers.set(ENGINE_AUTH, `Bearer ${this.access}`);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     let response: Response;
     try {

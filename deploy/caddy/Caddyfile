@@ -1,0 +1,34 @@
+# Example of the site deploy/render_host.py writes to /etc/caddy/Caddyfile.
+# The engines stay on 127.0.0.1. Caddy is the public listener on 443.
+# auto_https disable_redirects keeps port 80 closed.
+# The browser password covers every path except the webhook. TradingView and
+# Chartink send the shared secret in the JSON body.
+# TRADEMATE_BASIC_HASH is the bcrypt hash from the root-only hash env file.
+
+{
+	admin off
+	auto_https disable_redirects
+	email you@example.com
+}
+
+https://trademate.example {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	encode gzip
+	log {
+		output file /var/log/caddy/access.log
+	}
+	@webhook path /signals-api/webhook/signal /signals-api/webhook/signal/*
+	handle @webhook {
+		reverse_proxy 127.0.0.1:8088
+	}
+	handle {
+		basicauth {
+			trademate {$TRADEMATE_BASIC_HASH}
+		}
+		reverse_proxy 127.0.0.1:8088
+	}
+}

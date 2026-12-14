@@ -4,6 +4,8 @@
 
 > **Status: v0, research stage.** Crypto is spot, long-only, dry-run by default. Stocks are NSE/BSE cash, long-only, paper by default. A local dashboard covers both. No strategy in this repo is a proven edge, and nothing here promises profit. Most retail trading bots lose money. Use it to test ideas safely first.
 
+A laptop copy stops when the lid closes. [Run on a VPS](#run-on-a-vps) keeps the paper engines on a static IP in India.
+
 ## Why TradeMate
 
 The trading engine handles market data, backtesting and execution well. What it leaves to you is a strict, strategy-proof risk layer. TradeMate puts one in front of every entry:
@@ -381,9 +383,171 @@ Create an alert on your chart. Set the webhook URL to a tunnel that reaches this
 
 In the Chartink alert, choose webhook and paste the same URL. The body cannot use Chartink's default text. Use a custom JSON body with the secret, `"engine": "stocks"`, the scan symbol, `buy` or `sell`, and numeric `sl` and `tp`. Map Chartink's symbol into `symbol`. Leave `product` as `MIS` for an intraday scan or `CNC` for delivery. Chartink will not show a fill until the Risk Engine accepts the signal; rejected scans appear on the Signals tab with the reason.
 
+## Run on a VPS
+
+The crypto engine, the stocks paper engine, the alerts process, and the built dashboard can run on a small Ubuntu 24.04 server in India. Upstox account calls answer only from the static IP registered on the developer app. This host stays on paper and dry-run. `deploy/paper_guard.py` exits if it sees `stocks live`, a `*.live.json` config, an exchange secret file, or `TRADEMATE_WEBHOOK_LIVE=yes`.
+
+systemd is the process manager. Each engine is a unit with `Restart=on-failure` and a `trademate.target` that boots with the machine. Logs go to journald, capped at 200 MB and 14 days, and `user_data/logs/*.log` is rotated by logrotate. The unit files are plain text, so `python deploy/validate.py` checks them without a container runtime. Freqtrade is already a long-lived Python process with files on disk; on a 2 GB server that is the whole stack.
+
+| Process | Command | Bind |
+| --- | --- | --- |
+| Crypto dry-run | `trademate-cli trade` with `--dry-run` | `127.0.0.1:8080` |
+| Stocks paper | `trademate-cli stocks paper` | `127.0.0.1:8081` |
+| Alerts and webhook | `trademate-cli alerts` | `127.0.0.1:8083` |
+| Dashboard | built `dashboard/dist`, same `/api`, `/stocks-api`, `/signals-api` proxies | `127.0.0.1:8088` |
+
+Caddy is the only public listener. It serves HTTPS on 443 and asks for a browser password (`basicauth`) before the dashboard or the API proxies. The dashboard sends engine credentials in `X-TradeMate-Authorization`, and the dashboard process copies that back to `Authorization` for the engine. The webhook path is the exception, so TradingView and Chartink can post. Their JSON body still has to carry `TRADEMATE_WEBHOOK_SECRET`. ufw allows SSH and 443. fail2ban jails sshd and repeated Caddy 401s.
+
+A timer runs `deploy/healthcheck.py` every minute. After two missed checks it sends a Telegram message through the same notifier the engines use (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`). It sends again when the process answers, and reminds every six hours while it is still down. The message is a warning. It does not flatten positions.
+
+### Monthly cost
+
+Prices below are the published USD list prices, before tax, and they move. Confirm them on the provider page. Indian AWS bills add GST. Upstox wants a public IPv4, so skip an IPv6-only bundle. A domain is optional and is a few dollars a year on top. The crypto process is the heavy one. 2 GB is the comfortable size. 1 GB works; setup adds a 1 GB swap file when the machine has less than about 1.8 GB of RAM.
+
+| Host | Region | Plan | About |
+| --- | --- | --- | --- |
+| [AWS Lightsail](https://aws.amazon.com/lightsail/pricing/) | Mumbai | 1 GB, 2 vCPU, 40 GB SSD | $7/month. Mumbai transfer is half the listed allowance (1 TB). A static IP is included while it is attached to the instance. |
+| AWS Lightsail | Mumbai | 2 GB, 2 vCPU, 60 GB SSD | $12/month. The size to start with. Mumbai transfer on this bundle is 1.5 TB. |
+| [DigitalOcean](https://www.digitalocean.com/pricing/droplets) | Bangalore (BLR1) | Basic 1 GB, 1 vCPU, 25 GB | $6/month, 1 TB transfer. The public IPv4 stays for the life of the droplet. |
+| DigitalOcean | Bangalore | Basic 2 GB, 1 vCPU, 50 GB | $12/month, 2 TB transfer. |
+
+### Create the server
+
+Lightsail, Mumbai:
+
+1. Create an instance: Ubuntu 24.04, the 2 GB IPv4 bundle.
+2. Add your SSH key.
+3. Networking → Create static IP → attach it to this instance. An unattached static IP is billed, so leave it attached.
+4. Open the IPv4 firewall for SSH (22) and HTTPS (443) only.
+
+DigitalOcean, Bangalore:
+
+1. Create a Droplet: Ubuntu 24.04, Bangalore, the 2 GB Basic plan, and your SSH key.
+2. The public IPv4 is the static address. A reserved IP is only needed if you want to move the address to another droplet later.
+3. If you add a cloud firewall, allow SSH and 443 only.
+
+Point an optional DNS name at that address if you want a public certificate. Without a name, Caddy uses an internal certificate and the browser warns once.
+
+### Install
+
+```bash
+sudo mkdir -p /opt
+sudo git clone https://github.com/bhupit20/trademate.git /opt/trademate
+sudo bash /opt/trademate/deploy/setup-vps.sh
+```
+
+The script installs Python, Node 20 or newer, Caddy, ufw, and fail2ban. It creates a `trademate` user with no sudo, builds the dashboard, installs the units, and turns the firewall on. SSH is allowed before the firewall is enabled. The engines stay off while `/etc/trademate/trademate.env` still has `replace-me`.
+
+### Secrets
+
+Passwords live in `/etc/trademate/trademate.env`, mode 600, owner root. systemd reads it and the processes run as `trademate`. The example with placeholders is `deploy/trademate.env.example`. The filled file is gitignored as `deploy/trademate.env`.
+
+On the Mac, from the repo:
+
+```bash
+cp deploy/trademate.env.example deploy/trademate.env
+# fill deploy/trademate.env, then:
+./deploy/copy-secrets.sh ubuntu@YOUR_STATIC_IP
+```
+
+That copies `config/config.local.json`, `config/stocks-api-login.txt`, `config/telegram.json`, `config/upstox_token.json`, `config/dashboard-login.txt` when they exist, plus `~/.trademate/upstox_access_token`, and `deploy/trademate.env` when you created it. It leaves `config/config.secrets.json`, `config/*.live.json`, and `.env` on the Mac. Lightsail's user is `ubuntu`. A DigitalOcean root login uses `root@YOUR_STATIC_IP`.
+
+`TRADEMATE_API_PASSWORD` is what the alerts process uses to sign in to the crypto API, and `deploy/render_host.py` writes the same value into `config/config.local.json` on `127.0.0.1:8080`. `TRADEMATE_STOCKS_API_PASSWORD` and `TRADEMATE_STOCKS_JWT_SECRET` override `config/stocks-api-login.txt`. After the env file has real values for the browser password, both API passwords, the stocks jwt, and the webhook secret, run setup again. It is safe to re-run. It does not overwrite an existing env file.
+
+```bash
+sudo bash /opt/trademate/deploy/setup-vps.sh
+```
+
+The browser password (`TRADEMATE_BASIC_PASSWORD`) is the Caddy prompt. Setup stores only its bcrypt hash in `/etc/caddy/basicauth.env`, mode 600, and Caddy reads that as `TRADEMATE_BASIC_HASH`. The crypto and stocks passwords are the sign-in on the dashboard after that. Set `TRADEMATE_DOMAIN` and a real `TRADEMATE_ACME_EMAIL` for a Let's Encrypt certificate. Leave the domain empty to serve the IP with an internal certificate. Caddy uses the TLS-ALPN challenge, so port 80 stays closed.
+
+Webhook URL, once HTTPS answers:
+
+```text
+https://YOUR_DOMAIN/signals-api/webhook/signal
+```
+
+Use the same JSON body as [Webhook signals](#webhook-signals). Crypto webhook entries still need `force_entry_enable` in the gitignored local config, and this kit does not turn that flag on.
+
+`TRADEMATE_ALLOW_IPS` is optional. A space-separated list of IPs or CIDRs limits who can open the site.
+
+### Register the IP with Upstox
+
+In the [Upstox developer console](https://account.upstox.com/developer/apps), set the app's static IP to the VPS address. Leave the redirect URI as `http://127.0.0.1:8082/callback`.
+
+Daily login uses the Mac browser. The callback stays on the server, through an SSH tunnel. In one terminal:
+
+```bash
+ssh -L 8082:127.0.0.1:8082 ubuntu@YOUR_STATIC_IP
+```
+
+In a second terminal:
+
+```bash
+ssh ubuntu@YOUR_STATIC_IP
+sudo bash /opt/trademate/deploy/stocks-login.sh
+```
+
+The script reads the root-only env file and runs `trademate-cli stocks login` as `trademate`. It prints an Upstox URL. Open that URL on the Mac. The redirect to `http://127.0.0.1:8082/callback` travels through the tunnel. The token file is `config/upstox_token.json`, mode 600. A token copied from the Mac with `copy-secrets.sh` is enough for paper prices. Account calls such as the static-IP probe succeed from the VPS once the address is registered.
+
+### Check
+
+```bash
+systemctl status trademate.target
+journalctl -u trademate-crypto -u trademate-stocks -u trademate-alerts -u trademate-dashboard -n 50
+sudo -u trademate bash -lc 'cd /opt/trademate && .venv/bin/python deploy/healthcheck.py'
+```
+
+Open `https://YOUR_DOMAIN` (or `https://YOUR_STATIC_IP`). Accept the browser password, then sign in on Crypto and on Stocks. Both badges read **PAPER**. Stocks paper boots in `initial_state: stopped`, so press Start on that book. Crypto dry-run boots running.
+
+`fail2ban-client status sshd` shows SSH bans. A lockout from the dashboard password is `sudo fail2ban-client set caddy-auth unbanip YOUR_IP`.
+
+### Update, back up, roll back
+
+Before an update, record the current commit:
+
+```bash
+sudo -u trademate git -C /opt/trademate rev-parse HEAD
+```
+
+Update:
+
+```bash
+sudo -u trademate git -C /opt/trademate pull --ff-only
+sudo bash /opt/trademate/deploy/setup-vps.sh
+```
+
+Setup reinstalls the package, rebuilds the dashboard, refreshes the units, and restarts the stack. The env file stays.
+
+Back up onto the Mac. The archive contains passwords and the token.
+
+```bash
+ssh ubuntu@YOUR_STATIC_IP 'sudo tar -C / -czf - \
+  etc/trademate/trademate.env \
+  opt/trademate/config/config.local.json \
+  opt/trademate/config/stocks-api-login.txt \
+  opt/trademate/config/telegram.json \
+  opt/trademate/config/upstox_token.json \
+  opt/trademate/user_data \
+  home/trademate/.trademate' > trademate-backup-$(date +%F).tar.gz
+```
+
+Roll back to the commit you recorded:
+
+```bash
+sudo -u trademate git -C /opt/trademate checkout THE_PREVIOUS_SHA
+sudo bash /opt/trademate/deploy/setup-vps.sh
+```
+
+Stop the stack with `sudo systemctl stop trademate.target`. Start it again with `sudo systemctl start trademate.target`. `sudo systemctl restart trademate.target` restarts every engine.
+
+### On your side
+
+The kit does not create the server, the SSH key, the DNS name, the Upstox app, or the Telegram bot. You attach the static IP, fill `/etc/trademate/trademate.env` (or run `copy-secrets.sh`), register that IP in the Upstox app, and complete the daily login when the token expires at 03:30 IST. Turn off SSH password login once key login works. Keep the backup off the VPS.
+
 ## Known limits
 
-- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect.
+- **Not built yet:** an independent Watchdog process that halts and flattens even if the strategy crashes, a 24-hour delay before raised limits take effect. The VPS health timer sends a Telegram warning when a process stops answering. It does not flatten.
+
 - The stock engine is long-only NSE/BSE cash. It does not trade F&O. Costs are a configurable approximation, not a contract note. Loss days use UTC, the same clock as the crypto Risk Engine (the boundary is 05:30 IST).
 - An extended Upstox token is enough for paper prices. Live orders need a daily OAuth token from the static IP on the Upstox app. `UDAPI1221` means that IP check failed.
 - Live crypto start is gated by `trademate-cli`. Starting the engine binary directly skips that gate. The strategy still blocks new live entries when the same checks fail.

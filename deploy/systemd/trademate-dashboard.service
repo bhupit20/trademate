@@ -1,0 +1,31 @@
+[Unit]
+Description=TradeMate dashboard and API proxy (loopback :8088)
+After=network-online.target trademate-alerts.service trademate-crypto.service trademate-stocks.service
+Wants=network-online.target
+PartOf=trademate.target
+
+[Service]
+Type=simple
+User=trademate
+Group=trademate
+WorkingDirectory=/opt/trademate
+EnvironmentFile=/etc/trademate/trademate.env
+Environment=PYTHONUNBUFFERED=1
+Environment=TRADEMATE_DASHBOARD_PORT=8088
+UMask=0077
+ExecStart=/opt/trademate/.venv/bin/python /opt/trademate/deploy/paper_guard.py -- /opt/trademate/.venv/bin/python -m trademate.dashboard_server
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trademate /home/trademate
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trademate-dashboard
+
+[Install]
+WantedBy=trademate.target

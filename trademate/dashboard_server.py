@@ -15,6 +15,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+# Caddy basic auth uses Authorization. The browser sends engine credentials here
+# so the proxy can replace Authorization before the request reaches the engine.
+ENGINE_AUTH_HEADER = "x-trademate-authorization"
+
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -100,8 +104,14 @@ def proxy_request(
     forwarded = {
         key: value
         for key, value in headers.items()
-        if key.lower() not in HOP_HEADERS
+        if key.lower() not in HOP_HEADERS and key.lower() != ENGINE_AUTH_HEADER
     }
+    engine_auth = next(
+        (value for key, value in headers.items() if key.lower() == ENGINE_AUTH_HEADER and value),
+        "",
+    )
+    if engine_auth:
+        forwarded["Authorization"] = engine_auth
     forwarded["Accept-Encoding"] = "identity"
     data = body if method not in {"GET", "HEAD"} else None
     request = urllib.request.Request(url, data=data, headers=forwarded, method=method)

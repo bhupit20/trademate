@@ -1,0 +1,31 @@
+[Unit]
+Description=TradeMate Telegram commands and webhook (loopback :8083)
+After=network-online.target
+Wants=network-online.target
+PartOf=trademate.target
+
+[Service]
+Type=simple
+User=trademate
+Group=trademate
+WorkingDirectory=/opt/trademate
+EnvironmentFile=/etc/trademate/trademate.env
+Environment=PYTHONUNBUFFERED=1
+Environment=FREQTRADE__DRY_RUN=true
+UMask=0077
+ExecStart=/opt/trademate/.venv/bin/python /opt/trademate/deploy/paper_guard.py -- /opt/trademate/.venv/bin/trademate-cli alerts
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trademate /home/trademate
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trademate-alerts
+
+[Install]
+WantedBy=trademate.target

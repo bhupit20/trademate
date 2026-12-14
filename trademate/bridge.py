@@ -384,7 +384,7 @@ def make_handler(bridge: Bridge):
             origin = self.headers.get("Origin", "")
             if origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:"):
                 self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-TradeMate-Authorization")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
             if self.command != "HEAD" and raw:
@@ -395,7 +395,7 @@ def make_handler(bridge: Bridge):
             origin = self.headers.get("Origin", "")
             if origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:"):
                 self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-TradeMate-Authorization")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Content-Length", "0")
             self.end_headers()

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -55,7 +55,9 @@ def capture_code(redirect_uri: str, state: str, timeout: float = 180) -> str:
         def log_message(self, fmt: str, *args) -> None:
             return
 
-    server = ThreadingHTTPServer((host if host != "localhost" else "127.0.0.1", port), Handler)
+    # One request at a time. A threaded server returns from handle_request
+    # before the handler records the code, and the wait loop then gives up.
+    server = HTTPServer((host if host != "localhost" else "127.0.0.1", port), Handler)
     server.timeout = timeout
     seen = {"request": False}
     original_get = Handler.do_GET

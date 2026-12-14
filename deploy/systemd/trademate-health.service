@@ -1,0 +1,19 @@
+[Unit]
+Description=TradeMate localhost health check
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=trademate
+Group=trademate
+WorkingDirectory=/opt/trademate
+EnvironmentFile=/etc/trademate/trademate.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/trademate/.venv/bin/python /opt/trademate/deploy/healthcheck.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trademate /home/trademate
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trademate-health
