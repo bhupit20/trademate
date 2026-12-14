@@ -57,11 +57,27 @@ trademate-cli backtesting     --config config/config.dry-run.json --userdir user
 trademate-cli trade           --config config/config.dry-run.json --userdir user_data --strategy TradeMateTrend
 ```
 
-`TradeMateTrend` is the running default. `TradeMateTrendV2` is a separate strategy (daily 200 EMA regime, 4h ADX filter, pullback entry). Pass `--strategy TradeMateTrendV2` to backtest it. Do not switch the default until an out-of-sample run beats the baseline. `scripts/walkforward.sh` reproduces that comparison.
+`TradeMateTrend` is the running default. These are opt-in. Pass `--strategy` with one of the names. None of them beat the baseline on both out-of-sample windows, so none of them is the default:
+
+| Strategy | Style |
+| --- | --- |
+| `TradeMateTrendV2` | Daily 200 EMA regime, 4h ADX, pullback through the 20 EMA |
+| `TradeMateDonchian` | 20-bar Donchian breakout, same daily regime, break-even and a 3 ATR trail |
+| `TradeMateRange` | RSI / Bollinger reclaim when ADX is low. Target is the upper band |
+| `TradeMateMtfMomentum` | Daily 50/200 EMA stack, 4h ADX, MACD cross |
+| `TradeMateVolTrend` | Cross of the 55 EMA only inside a volatility band, half off at 2R |
+
+`scripts/walkforward.sh` reproduces the comparison. `scripts/download-crypto.sh` re-downloads clean Binance 4h and 1d candles into `user_data/data/binance`.
 
 `trade` runs in dry-run mode (simulated money, real prices). The config contains no API keys. Do not trade live until a strategy passes backtest and at least four weeks of paper trading. Live start is refused unless the checks in [Go live](#go-live) pass.
 
 If `user_data/data` has corrupt candles, re-download with `--erase`:
+
+```bash
+./scripts/download-crypto.sh
+```
+
+That writes 4h and 1d spot candles from 2021-01-01 into `user_data/data/binance`. It calls `download-data --erase` when `api.binance.com` answers. When that API is blocked it erases the directory and refills it from `data.binance.vision`. The same `--erase` command by hand is:
 
 ```bash
 trademate-cli download-data \
@@ -123,7 +139,7 @@ The dev server proxies `/api` to the crypto bot on `127.0.0.1:8080`, `/stocks-ap
 
 ## Stocks (NSE/BSE cash)
 
-Freqtrade does not trade Indian equities. `trademate/stocks` is a separate process. It reuses `RiskEngine` (50% deployed, 2% daily halt, 4% weekly halt, 0.5% risk per trade, minimum 1:3, three positions, 20% per name) in INR. The placeholder strategy is `TradeMateStockTrend` on RELIANCE, TCS, HDFCBANK, INFY, and ICICIBANK. It is not an edge.
+Freqtrade does not trade Indian equities. `trademate/stocks` is a separate process. It reuses `RiskEngine` (50% deployed, 2% daily halt, 4% weekly halt, 0.5% risk per trade, minimum 1:3, three positions, 20% per name) in INR. The placeholder strategy is `TradeMateStockTrend` on RELIANCE, TCS, HDFCBANK, INFY, and ICICIBANK. It is not an edge. `config/config.stocks.paper.json` boots in `initial_state: running`, so a restart keeps trading without `POST /start`. The live example stays `initial_state: stopped`.
 
 ```bash
 PYTHONUNBUFFERED=1 trademate-cli stocks paper      # default. Simulated fills, real Upstox prices when a token is present
@@ -134,7 +150,14 @@ trademate-cli stocks login      # daily OAuth, after the app below exists
 trademate-cli stocks live       # refused until the checklist passes
 ```
 
-`--all` runs the watchlist through one shared cash balance and one Risk Engine (the 50% cap, three positions, and the loss halts apply to the book). Repeat `--symbol` or pass a comma-separated list to choose a subset. The config strategy stays `TradeMateStockTrend`. `TradeMateStockTrendV2` adds an EMA 50 trend, session VWAP, a 1.5x volume check, skips the first 15 minutes, and requires the planned move to clear estimated charges. It is selected only with `--strategy`.
+`--all` runs the watchlist through one shared cash balance and one Risk Engine (the 50% cap, three positions, and the loss halts apply to the book). Repeat `--symbol` or pass a comma-separated list to choose a subset. The config strategy stays `TradeMateStockTrend`. These are opt-in with `--strategy`:
+
+| Strategy | Style |
+| --- | --- |
+| `TradeMateStockTrendV2` | EMA 50, session VWAP, 1.5x volume, skips the open and the last bar |
+| `TradeMateStockDonchian` | 20-bar high breakout above the 50 EMA, break-even and a 3 ATR trail |
+| `TradeMateStockRange` | Lower-band reclaim while ADX is quiet. Target is the upper band |
+| `TradeMateStockMomentum` | Cross of the 20 EMA in an ADX uptrend, half off at 2R |
 
 Paper mode starts a local API on `127.0.0.1:8081`. The username and password are written to gitignored `config/stocks-api-login.txt`. Sign in on the dashboard with **Stocks** selected and the API base left blank. Lines are written to `user_data/logs/stocks.log` and flushed on every record. `PYTHONUNBUFFERED=1` keeps the terminal output from sitting in a block buffer. Every Upstox request sends `Accept: application/json` and `User-Agent: TradeMate/<version> (+https://github.com/bhupit20/trademate)`. If Cloudflare answers with error 1010, the CLI and the dashboard say so instead of only showing prices as offline.
 
@@ -286,11 +309,59 @@ Live trading is off unless you opt in. `config/config.dry-run.json` stays `dry_r
 
 ## Walk-forward
 
-`scripts/walkforward.sh` (or `python3 scripts/walkforward.py`) downloads Binance 4h and 1d history from January 2021 and the stock history it can reach, then prints in-sample, out-of-sample, and monthly results for the baseline and V2. Add `--download` on a machine that does not already have candles. Crypto parameters are not searched. The stock split is the first two thirds of whatever history was fetched, then the last third. If no Upstox token is available the stock file is Yahoo Finance 15-minute data, which is only about 60 days; the report says that instead of pretending the sample is longer.
+`scripts/walkforward.sh` (or `python3 scripts/walkforward.py`) prints in-sample, out-of-sample, and monthly results for the baseline and every candidate. Add `--download` on a machine that does not already have candles. `./scripts/download-crypto.sh` is the clean crypto re-download. Parameters are fixed in the strategy files. The only in-sample adjustment was a pre-declared trade-count fallback: the textbook RSI/ADX gate took one crypto trade and no stock trades, so those two range strategies use RSI below 40 and ADX below 25. Nothing was changed after the out-of-sample run.
 
-The script's rule for "beats the baseline" is higher out-of-sample profit and profit factor, with max drawdown not more than 2 percentage points worse, and enough trades to read. A pass is not a reason to loosen the risk limits.
+Crypto windows, fixed beforehand:
 
-Ran on 10 Dec 2026, V2 does not beat the baseline out of sample, so the dry-run default stays `TradeMateTrend` and the paper default stays `TradeMateStockTrend`. Crypto candles are Binance spot from 2021-01-01 through 2026-12-09. The year 10 Dec 2025 to 10 Dec 2026 reproduces the earlier baseline: 68 trades, 14.7% wins, -6.78%, 10.60% max drawdown, 0.65 profit factor. V2 on that year lost less (-2.24%, 2.24% drawdown, 18 trades) but its profit factor was worse (0.47 vs 0.65). From 2025-01-01 through 2026-12-09 the baseline made +1.97% (profit factor 1.05) and V2 made -5.09% (0.47). No Upstox token was available, so the stock result is Yahoo Finance 15-minute bars from 2026-09-11 to 2026-12-10, not the longer 119-trade sample. On that short book V2's out-of-sample run was 4 trades and -0.54% against the placeholder's 18 trades and -1.10%, with a worse profit factor (0.14 vs 0.34). `scripts/walkforward.sh` prints the full table.
+- In-sample: 2023-01-01 through 2024-12-31
+- Out-of-sample: 2025-01-01 through 2026-12-10
+- Reference year, not used for tuning: 2025-12-10 through 2026-12-10
+
+Candles are Binance spot 4h and 1d from `data.binance.vision`, 2021-01-01 through 2026-12-13, pairs BTC/USDT, ETH/USDT, SOL/USDT. `api.binance.com` returned HTTP 451, so the public archive was used. The fee is 0.1% per side. Profit is after that fee. The Fees column is USDT. The 2021-2022 history only warms the daily moving averages.
+
+A candidate beats the baseline only when out-of-sample profit and profit factor are both higher, max drawdown is not more than 2 percentage points worse, and there are enough trades (15 on the long crypto window, 8 on the reference year). Crypto also has to win on the reference year. A pass is not a reason to loosen the risk limits.
+
+The baseline on the reference year matches the earlier report: 68 trades, 14.7% wins, -6.78%, 10.60% max drawdown, 0.65 profit factor. From 2025-01-01 it made +1.97% with profit factor 1.05.
+
+| Window | Strategy | Trades | Win rate | Profit % | Max drawdown | Profit factor | Fees (USDT) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| in-sample | TradeMateTrend | 160 | 33.1% | 56.69% | 5.75% | 2.03 | 54.74 |
+| in-sample | TradeMateTrendV2 | 77 | 35.1% | 7.77% | 5.77% | 1.60 | 17.49 |
+| in-sample | TradeMateDonchian | 152 | 50.7% | 25.54% | 3.88% | 1.86 | 40.69 |
+| in-sample | TradeMateRange | 34 | 26.5% | -4.65% | 5.49% | 0.46 | 12.75 |
+| in-sample | TradeMateMtfMomentum | 78 | 35.9% | 2.65% | 4.49% | 1.21 | 17.60 |
+| in-sample | TradeMateVolTrend | 365 | 20.3% | 4.74% | 6.16% | 1.09 | 82.25 |
+| out-of-sample | TradeMateTrend | 125 | 20.8% | 1.97% | 10.89% | 1.05 | 36.51 |
+| out-of-sample | TradeMateTrendV2 | 46 | 17.4% | -5.09% | 5.44% | 0.47 | 11.05 |
+| out-of-sample | TradeMateDonchian | 78 | 41.0% | 1.86% | 5.23% | 1.10 | 20.65 |
+| out-of-sample | TradeMateRange | 54 | 44.4% | -7.27% | 7.55% | 0.40 | 18.83 |
+| out-of-sample | TradeMateMtfMomentum | 34 | 38.2% | 0.12% | 1.48% | 1.03 | 9.32 |
+| out-of-sample | TradeMateVolTrend | 373 | 15.8% | -16.43% | 20.34% | 0.71 | 82.47 |
+| reference year | TradeMateTrend | 68 | 14.7% | -6.78% | 10.60% | 0.65 | 19.22 |
+| reference year | TradeMateTrendV2 | 18 | 11.1% | -2.24% | 2.24% | 0.47 | 4.79 |
+| reference year | TradeMateDonchian | 17 | 17.6% | -4.39% | 4.39% | 0.22 | 4.47 |
+| reference year | TradeMateRange | 29 | 51.7% | -1.42% | 2.01% | 0.73 | 11.19 |
+| reference year | TradeMateMtfMomentum | 8 | 50.0% | -0.21% | 0.88% | 0.77 | 2.11 |
+| reference year | TradeMateVolTrend | 163 | 13.5% | -10.71% | 10.92% | 0.57 | 40.21 |
+
+No crypto candidate wins both out-of-sample windows. Donchian is the closest on the long window (profit factor 1.10 and a smaller drawdown) but its return is 1.86% against the baseline's 1.97%, and on the reference year its profit factor is 0.22 against 0.65. The dry-run default stays `TradeMateTrend`.
+
+Stocks had no Upstox token. The file is Yahoo Finance daily bars, adjusted for splits, from 2021-01-01 through 2026-12-14, timestamped 10:00 IST. The backtest uses CNC costs because holds span days. The paper engine is still 15-minute MIS. In-sample is 2021-01-01 to 2024-12-20. Out-of-sample is 2024-12-20 to 2026-12-14. Fees are INR. Profit is after those charges.
+
+| Window | Strategy | Trades | Win rate | Profit % | Max drawdown | Profit factor | Fees (INR) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| in-sample | TradeMateStockTrend | 45 | 24.4% | -2.82% | 12.29% | 0.84 | 4123.56 |
+| in-sample | TradeMateStockTrendV2 | 7 | 28.6% | -0.02% | 1.89% | 0.99 | 603.03 |
+| in-sample | TradeMateStockDonchian | 76 | 36.8% | 1.15% | 4.61% | 1.07 | 6705.39 |
+| in-sample | TradeMateStockRange | 21 | 9.5% | -2.23% | 3.02% | 0.57 | 2212.65 |
+| in-sample | TradeMateStockMomentum | 37 | 27.0% | -6.87% | 7.39% | 0.28 | 3166.50 |
+| out-of-sample | TradeMateStockTrend | 20 | 10.0% | -5.73% | 8.29% | 0.36 | 1838.11 |
+| out-of-sample | TradeMateStockTrendV2 | 9 | 11.1% | -2.89% | 4.48% | 0.30 | 787.41 |
+| out-of-sample | TradeMateStockDonchian | 30 | 30.0% | -2.31% | 4.99% | 0.60 | 2597.26 |
+| out-of-sample | TradeMateStockRange | 15 | 6.7% | -4.01% | 5.29% | 0.36 | 1552.37 |
+| out-of-sample | TradeMateStockMomentum | 13 | 30.8% | -0.86% | 2.89% | 0.67 | 1165.34 |
+
+Donchian and Momentum lost less than the placeholder on that daily window, with a higher profit factor and a smaller drawdown. Both still lose money (profit factor 0.60 and 0.67). That test is not the 15-minute paper session. The paper default stays `TradeMateStockTrend`. `scripts/walkforward.sh` prints the monthly crypto breakdown. A fresh one-month stock account cannot warm these indicators, so the script does not treat those slices as a test.
 
 ## Telegram
 

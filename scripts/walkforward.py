@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Reproduce the TradeMate baseline vs V2 comparison.
+"""In-sample / out-of-sample comparison of the baseline and the candidates.
 
 Crypto uses Freqtrade on Binance spot candles (4h and 1d) from 2021-01-01 so
 the 200-day EMA is warm. Stocks use the shared Risk Engine backtest. An
 Upstox token is used when one is already on the machine. Otherwise the script
-downloads 15-minute bars from Yahoo Finance, which only serves about 60 days,
-and says so.
+downloads Yahoo Finance daily bars from 2021 and says so. Yahoo's 15-minute
+history is only about 60 days, so that is the fallback when daily bars are
+not available.
 
 Windows, fixed before any out-of-sample run:
 
@@ -16,16 +17,17 @@ Windows, fixed before any out-of-sample run:
 - Stocks: first two thirds of the downloaded history is in-sample, the last
   third is out-of-sample. Each window starts from a fresh paper account.
 
-V2 beats the baseline out of sample only when profit percent and profit factor
-are both higher, max drawdown is not more than 2 percentage points worse, and
-there are enough trades to read the result (15 crypto trades on the long
-out-of-sample window, and a stock window of at least 15 calendar days). The
-crypto call also has to hold on the reference year. This script does not edit
-parameters from those results.
+A candidate beats the baseline out of sample only when profit percent and
+profit factor are both higher, max drawdown is not more than 2 percentage
+points worse, and there are enough trades to read the result (15 crypto
+trades on the long out-of-sample window, 8 on the reference year, 8 on
+stocks). Crypto also has to beat the baseline on the reference year. This
+script does not edit parameters or the risk limits from those results.
 
 Fee in the crypto backtest is 0.1% per side (``--fee 0.001``), the same number
 the Risk Engine uses. Freqtrade does not add the engine's 0.05% slippage to
-the fill. Both strategies are run with that same setting.
+the fill. Every strategy is run with that same setting. Profit is after fees.
+The Fees column is the sum of those fees.
 """
 
 from __future__ import annotations
@@ -61,20 +63,45 @@ YAHOO = {
 CRYPTO_IS = "20230101-20241231"
 CRYPTO_OOS = "20250101-20261210"
 CRYPTO_REFERENCE = "20251210-20261210"
+CRYPTO_STRATEGIES = (
+    "TradeMateTrend",
+    "TradeMateTrendV2",
+    "TradeMateDonchian",
+    "TradeMateRange",
+    "TradeMateMtfMomentum",
+    "TradeMateVolTrend",
+)
+STOCK_STRATEGIES = (
+    "TradeMateStockTrend",
+    "TradeMateStockTrendV2",
+    "TradeMateStockDonchian",
+    "TradeMateStockRange",
+    "TradeMateStockMomentum",
+)
+CRYPTO_BASELINE = "TradeMateTrend"
+STOCK_BASELINE = "TradeMateStockTrend"
 USER_AGENT = "TradeMate/0.1 (research backfill; +https://github.com/bhupit20/trademate)"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Baseline vs V2 in-sample, out-of-sample, and monthly walk-forward")
+    parser = argparse.ArgumentParser(description="Baseline vs candidates in-sample, out-of-sample, and monthly walk-forward")
     parser.add_argument("--download", action="store_true", help="Download Binance and stock history first")
+    parser.add_argument("--download-only", action="store_true", help="Download and exit. Does not run a backtest")
+    parser.add_argument("--erase", action="store_true", help="Delete user_data/data/binance before the crypto download")
     parser.add_argument("--phase", choices=("in-sample", "out-of-sample", "all"), default="all")
     parser.add_argument("--skip-crypto", action="store_true")
     parser.add_argument("--skip-stocks", action="store_true")
     args = parser.parse_args(argv)
     notes: list[str] = []
-    if args.download:
-        notes.extend(download_binance())
-        notes.extend(download_stocks())
+    if args.download or args.download_only:
+        if not args.skip_crypto:
+            notes.extend(download_binance(erase=args.erase))
+        if not args.skip_stocks:
+            notes.extend(download_stocks())
+    if args.download_only:
+        text = "\n".join(["# TradeMate data download", "", *[f"- {note}" for note in notes]]).rstrip() + "\n"
+        print(text)
+        return 0
     sections: list[str] = ["# TradeMate walk-forward", ""]
     if notes:
         sections.append("## Data")
@@ -98,11 +125,26 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def download_binance() -> list[str]:
+def erase_data_files(directory: Path) -> int:
+    """Delete files directly inside ``directory``. Returns how many were removed."""
+    if not directory.is_dir():
+        return 0
+    removed = 0
+    for path in directory.iterdir():
+        if path.is_file():
+            path.unlink()
+            removed += 1
+    return removed
+
+
+def download_binance(erase: bool = False) -> list[str]:
     BINANCE.mkdir(parents=True, exist_ok=True)
+    notes = []
+    if erase:
+        removed = erase_data_files(BINANCE)
+        notes.append(f"Erased {removed} files in user_data/data/binance before download.")
     start = date(2021, 1, 1)
     today = date.today()
-    notes = []
     for pair in PAIRS:
         symbol = pair.replace("/", "")
         for interval in ("4h", "1d"):
@@ -119,12 +161,27 @@ def download_stocks() -> list[str]:
     token_note = _download_upstox()
     if token_note is not None:
         return token_note
-    notes = [
-        "No Upstox token in the environment, config/upstox_token.json, or ~/.trademate/upstox_access_token.",
-        "Fell back to Yahoo Finance 15-minute bars. Yahoo only returns about 60 days, so the stock sample is short and is not a multi-year test.",
-    ]
     from trademate.stocks.calendar import IST
 
+    notes = [
+        "No Upstox token in the environment, config/upstox_token.json, or ~/.trademate/upstox_access_token.",
+        "Source: Yahoo Finance daily bars from 2021-01-01, adjusted for splits. Each bar is timestamped 10:00 IST so the session clock accepts it. The research backtest uses CNC costs because holds span days. The paper engine is still 15-minute MIS.",
+    ]
+    daily_ok = True
+    for symbol, ticker in YAHOO.items():
+        candles = _yahoo_daily(ticker, IST)
+        if len(candles) < 200:
+            daily_ok = False
+            break
+        path = STOCKS / f"{symbol}.json"
+        path.write_text(json.dumps(candles, indent=2) + "\n", encoding="utf-8")
+        notes.append(f"{symbol}: {len(candles)} Yahoo daily candles, {candles[0]['time']} to {candles[-1]['time']}")
+    if daily_ok:
+        return notes
+    notes = [
+        "No Upstox token in the environment, config/upstox_token.json, or ~/.trademate/upstox_access_token.",
+        "Yahoo Finance daily history was too short or unavailable. Fell back to Yahoo Finance 15-minute bars. Yahoo only returns about 60 days, so the stock sample is short and is not a multi-year test.",
+    ]
     for symbol, ticker in YAHOO.items():
         candles = _yahoo_15m(ticker, IST)
         path = STOCKS / f"{symbol}.json"
@@ -145,12 +202,17 @@ def run_crypto(phase: str) -> tuple[list[dict], list[str], list[str]]:
         "## Crypto",
         "",
         "Freqtrade backtest, fee 0.1% per side, stake from the Risk Engine, pairs BTC/USDT ETH/USDT SOL/USDT, 4h.",
-        "TradeMateTrendV2 parameters are fixed: daily EMA 200 rising over 20 days, ADX 14 at least 20 with +DI above -DI, pullback through the 20 EMA while price is above the 50 EMA, stop 2.5 ATR (widened to clear 1:3), target 4R.",
+        "TradeMateTrendV2: daily EMA 200 rising over 20 days, ADX 14 at least 20 with +DI above -DI, pullback through the 20 EMA while price is above the 50 EMA, stop 2.5 ATR, target 4R.",
+        "TradeMateDonchian: same daily regime, 4h close crosses the prior 20-bar high, stop 2.5 ATR, target 4R, break-even after 1R, 3 ATR trail, exit under the prior 10-bar low.",
+        "TradeMateRange: reclaim of the lower Bollinger band (20, 2). The textbook gate (RSI below 30, ADX below 20) took one in-sample trade, so the frozen fallback is RSI below 40 and ADX below 25. Target is the upper band and is skipped unless it clears 1:3. Break-even after 1R. No trail.",
+        "TradeMateMtfMomentum: daily close above EMA 50 above EMA 200, 4h ADX at least 20, MACD 12/26/9 cross up. Stop 2.5 ATR, target 4R, break-even after 1.5R, 3 ATR trail after 2R.",
+        "TradeMateVolTrend: close crosses above EMA 55 only when ATR/close is between 1.2% and 6%. Stop is 2 ATR so the fixed 0.5% risk buys less when volatility is high. Half is sold at 2R, then the stop moves to break-even and the rest trails at 2.5 ATR.",
+        "Profit is after the 0.1% fee. Fees is the sum of open and close fees in USDT.",
         "",
     ]
     monthly_lines: list[str] = []
     for label, timerange in windows:
-        for strategy in ("TradeMateTrend", "TradeMateTrendV2"):
+        for strategy in CRYPTO_STRATEGIES:
             summary, trades = _freqtrade(strategy, timerange)
             summary["market"] = "crypto"
             summary["window"] = label
@@ -166,7 +228,7 @@ def run_crypto(phase: str) -> tuple[list[dict], list[str], list[str]]:
 def run_stocks(phase: str) -> tuple[list[dict], list[str], list[str]]:
     from trademate.stocks.backtest import load_candle_book, performance, run_portfolio_backtest
     from trademate.stocks.config import load_config
-    from trademate.stocks.strategy import TrendStrategy, load_strategy
+    from trademate.stocks.strategy import load_strategy
 
     if not any(STOCKS.glob("*.json")):
         return [], ["## Stocks", "", "No stock candles in user_data/data/stocks. Run `scripts/walkforward.sh --download`.", ""], []
@@ -186,9 +248,17 @@ def run_stocks(phase: str) -> tuple[list[dict], list[str], list[str]]:
         "",
         f"Portfolio backtest on {', '.join(book)}, fresh ₹{config.starting_capital:,.0f}, product {config.product}.",
         f"In-sample is {start.date()} to {cut.date()} and out-of-sample is {cut.date()} to {end.date()}. Each window starts flat. The first sessions are indicator warmup.",
-        "TradeMateStockTrendV2 requires an EMA 9/21 cross above the EMA 50 and session VWAP, 1.5x the prior 20-bar volume, skips 09:15 and the 15:00 bar, takes the first signal of the day, and requires the planned move to clear 3x estimated charges. Stops still have to pass 1:3 and 10%.",
+        "TradeMateStockTrendV2 requires an EMA 9/21 cross above the EMA 50 and session VWAP, 1.5x the prior 20-bar volume, skips 09:15 and the 15:00 bar, takes the first signal of the day, and requires the planned move to clear 3x estimated charges.",
+        "TradeMateStockDonchian buys a cross of the prior 20-bar high while price is above the 50 EMA. Stop 2.5 ATR, target 4R, break-even after 1R, 3 ATR trail.",
+        "TradeMateStockRange reclaims the lower Bollinger band. The textbook gate (RSI below 30, ADX below 20) took no in-sample trades, so the frozen fallback is RSI below 40 and ADX below 25. The target is the upper band, skipped unless it clears 1:3. Break-even after 1R.",
+        "TradeMateStockMomentum buys a cross above the 20 EMA while that average is above the 50 and ADX is at least 20. Stop 2 ATR, target 4R, half off at 2R, then break-even and a 3 ATR trail.",
+        "Profit is after estimated charges. Fees is the sum of those charges in INR. Stops still have to pass 1:3 and 10%.",
         "",
     ]
+    if _is_daily_research(book):
+        config.product = "CNC"
+        lines[2] = f"Portfolio backtest on {', '.join(book)}, fresh ₹{config.starting_capital:,.0f}, product CNC."
+        lines.insert(3, "These candles are one bar per day at 10:00 IST, so the backtest uses CNC costs. The paper config stays 15-minute MIS.")
     rows = []
     for label, window_start, window_end in windows:
         sliced = {
@@ -196,13 +266,11 @@ def run_stocks(phase: str) -> tuple[list[dict], list[str], list[str]]:
             for symbol, candles in book.items()
         }
         sliced = {symbol: candles for symbol, candles in sliced.items() if len(candles) >= 3}
-        for strategy_name, factory in (
-            ("TradeMateStockTrend", lambda: TrendStrategy(config.fast_ema, config.slow_ema, max_stop_pct=config.max_stop_pct)),
-            ("TradeMateStockTrendV2", lambda: _v2(config, load_strategy)),
-        ):
+        for strategy_name in STOCK_STRATEGIES:
             config.strategy = strategy_name
-            result = run_portfolio_backtest(sliced, config, factory())
+            result = run_portfolio_backtest(sliced, config, load_strategy(config))
             summary = performance(result)
+            summary["fees"] = sum(trade.costs for trade in result.trades)
             summary.update(market="stocks", window=label, strategy=strategy_name)
             rows.append(summary)
     lines.extend(_table(rows))
@@ -214,56 +282,78 @@ def run_stocks(phase: str) -> tuple[list[dict], list[str], list[str]]:
 
 
 def verdict(crypto_rows: list[dict], stock_rows: list[dict]) -> list[str]:
-    lines = ["## Does V2 beat the baseline out of sample?", ""]
-    lines.append(_market_verdict("Crypto", crypto_rows, "out-of-sample", min_trades=15))
+    lines = ["## Does a candidate beat the baseline out of sample?", ""]
+    lines.append(
+        "A candidate beats the baseline only when profit and profit factor are both higher, "
+        "max drawdown is not more than 2 percentage points worse, and there are enough trades "
+        "(15 on the long crypto window, 8 on the reference year, 8 on stocks). "
+        "Crypto also has to win on the reference year. A stock window under 15 days cannot change the default. "
+        "This does not loosen the risk limits."
+    )
+    lines.append("")
+    crypto_winners = _candidate_lines(lines, "Crypto", crypto_rows, "out-of-sample", CRYPTO_BASELINE, 15)
     reference = [row for row in crypto_rows if row["window"].startswith("reference")]
+    ref_winners: set[str] = set()
     if reference:
-        lines.append(_market_verdict("Crypto reference year", crypto_rows, reference[0]["window"], min_trades=8))
-        long_ok = _beats([row for row in crypto_rows if row["window"] == "out-of-sample"], 15)[0]
-        ref_ok = _beats(reference, 8)[0]
-        if long_ok and ref_ok:
-            lines.append("Crypto V2 beats the baseline on both out-of-sample windows under the rule above.")
+        ref_winners = _candidate_lines(lines, "Crypto reference year", crypto_rows, reference[0]["window"], CRYPTO_BASELINE, 8)
+    both = crypto_winners & ref_winners
+    if crypto_rows and reference:
+        if both:
+            lines.append(
+                "Crypto candidates that beat the baseline on both out-of-sample windows: " + ", ".join(sorted(both)) + "."
+            )
         else:
-            lines.append("Crypto V2 does not beat the baseline out of sample. The running default stays TradeMateTrend.")
-    lines.append(_market_verdict("Stocks", stock_rows, "out-of-sample", min_trades=8, min_days=15))
+            lines.append("No crypto candidate beats the baseline on both out-of-sample windows. The running default stays TradeMateTrend.")
     stock_oos = [row for row in stock_rows if row["window"] == "out-of-sample"]
     if stock_oos:
         span_days = stock_oos[0].get("months", 0) * 30.4375
-        ok, reason = _beats(stock_oos, 8)
+        winners = _candidate_lines(lines, "Stocks", stock_rows, "out-of-sample", STOCK_BASELINE, 8)
         if span_days < 15:
             lines.append(
                 f"The stock out-of-sample window is only about {span_days:.0f} days. "
-                "That is too short to switch the default, whatever the point estimate says. The running default stays TradeMateStockTrend."
+                "That is too short to switch the default. The running default stays TradeMateStockTrend."
             )
-        elif ok:
-            lines.append("Stock V2 beats the baseline on the out-of-sample window under the rule above.")
+        elif winners:
+            lines.append(
+                "Under the numeric rule, these stock candidates beat the placeholder: "
+                + ", ".join(sorted(winners))
+                + ". They still lose money out of sample (profit factor below 1). "
+                "The sample is Yahoo Finance daily bars with CNC costs, not the 15-minute MIS paper engine. "
+                "The running default stays TradeMateStockTrend."
+            )
         else:
-            lines.append(f"Stock V2 does not beat the baseline out of sample ({reason}). The running default stays TradeMateStockTrend.")
+            lines.append("No stock candidate beats the baseline out of sample. The running default stays TradeMateStockTrend.")
     lines.append("")
     return lines
 
 
-def _market_verdict(name: str, rows: list[dict], window: str, min_trades: int, min_days: float | None = None) -> str:
+def _candidate_lines(lines: list[str], name: str, rows: list[dict], window: str, baseline: str, min_trades: int) -> set[str]:
     chosen = [row for row in rows if row["window"] == window]
-    if len(chosen) < 2:
-        return f"{name}: not run."
-    ok, reason = _beats(chosen, min_trades)
-    base = next(row for row in chosen if not row["strategy"].endswith("V2"))
-    chall = next(row for row in chosen if row["strategy"].endswith("V2"))
-    return (
-        f"{name} {window}: V2 profit {chall['profit_pct']:.2f}% vs baseline {base['profit_pct']:.2f}%, "
-        f"profit factor {_fmt_pf(chall['profit_factor'])} vs {_fmt_pf(base['profit_factor'])}, "
-        f"max drawdown {chall['max_drawdown_pct']:.2f}% vs {base['max_drawdown_pct']:.2f}%, "
-        f"trades {chall['trades']} vs {base['trades']}. "
-        + ("Beats the baseline. " if ok else f"Does not beat the baseline ({reason}). ")
-    )
+    base = next((row for row in chosen if row["strategy"] == baseline), None)
+    if base is None:
+        lines.append(f"{name} {window}: baseline was not run.")
+        return set()
+    winners: set[str] = set()
+    for row in chosen:
+        if row["strategy"] == baseline:
+            continue
+        ok, reason = _beats_pair(base, row, min_trades)
+        lines.append(
+            f"{name} {window}: {row['strategy']} profit {row['profit_pct']:.2f}% vs baseline {base['profit_pct']:.2f}%, "
+            f"profit factor {_fmt_pf(row['profit_factor'])} vs {_fmt_pf(base['profit_factor'])}, "
+            f"max drawdown {row['max_drawdown_pct']:.2f}% vs {base['max_drawdown_pct']:.2f}%, "
+            f"trades {row['trades']} vs {base['trades']}, "
+            f"fees {row.get('fees', 0):.2f} vs {base.get('fees', 0):.2f}. "
+            + ("Beats the baseline." if ok else f"Does not beat the baseline ({reason}).")
+        )
+        if ok:
+            winners.add(row["strategy"])
+    if not any(row["strategy"] != baseline for row in chosen):
+        lines.append(f"{name} {window}: no candidate was run.")
+    return winners
 
 
-def _beats(rows: list[dict], min_trades: int) -> tuple[bool, str]:
-    if len(rows) < 2:
-        return False, "missing a side"
-    base = next(row for row in rows if not str(row["strategy"]).endswith("V2"))
-    chall = next(row for row in rows if str(row["strategy"]).endswith("V2"))
+def _beats_pair(base: dict, chall: dict, min_trades: int) -> tuple[bool, str]:
     if chall["trades"] < min_trades:
         return False, f"only {chall['trades']} trades"
     if chall["profit_pct"] <= base["profit_pct"]:
@@ -276,12 +366,12 @@ def _beats(rows: list[dict], min_trades: int) -> tuple[bool, str]:
 
 
 def _table(rows: list[dict]) -> list[str]:
-    header = "| Window | Strategy | Trades | Trades/month | Win rate | Profit % | Max drawdown | Profit factor |"
-    sep = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    header = "| Window | Strategy | Trades | Trades/month | Win rate | Profit % | Max drawdown | Profit factor | Fees |"
+    sep = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     lines = [header, sep]
     for row in rows:
         lines.append(
-            "| {window} | {strategy} | {trades} | {tpm:.2f} | {win:.1f}% | {profit:.2f}% | {dd:.2f}% | {pf} |".format(
+            "| {window} | {strategy} | {trades} | {tpm:.2f} | {win:.1f}% | {profit:.2f}% | {dd:.2f}% | {pf} | {fees:.2f} |".format(
                 window=row["window"],
                 strategy=row["strategy"],
                 trades=row["trades"],
@@ -290,6 +380,7 @@ def _table(rows: list[dict]) -> list[str]:
                 profit=row["profit_pct"],
                 dd=row["max_drawdown_pct"],
                 pf=_fmt_pf(row["profit_factor"]),
+                fees=float(row.get("fees") or 0),
             )
         )
     return lines
@@ -376,6 +467,7 @@ def _freqtrade(strategy: str, timerange: str) -> tuple[dict, list[dict]]:
         "profit_pct": float(profit_pct),
         "max_drawdown_pct": float(drawdown),
         "profit_factor": factor,
+        "fees": _trade_fees(trades),
     }
     (out / "summary.json").write_text(json.dumps({"summary": summary, "trades": trades}, default=str), encoding="utf-8")
     return summary, trades
@@ -387,7 +479,7 @@ def _monthly_from_last_oos() -> list[str]:
     lines.append("")
     lines.append("| Month | Strategy | Trades | Win rate | Profit % of month-start equity |")
     lines.append("| --- | --- | ---: | ---: | ---: |")
-    for strategy in ("TradeMateTrend", "TradeMateTrendV2"):
+    for strategy in CRYPTO_STRATEGIES:
         path = RESULTS / f"{strategy}-{CRYPTO_OOS}" / "summary.json"
         if not path.is_file():
             continue
@@ -421,11 +513,18 @@ def _month_rows(strategy: str, trades: list[dict]) -> list[str]:
 
 def _stock_months(book, config, cut, end) -> list[str]:
     from trademate.stocks.backtest import performance, run_portfolio_backtest
-    from trademate.stocks.strategy import TrendStrategy, load_strategy
+    from trademate.stocks.strategy import load_strategy
 
+    if _is_daily_research(book):
+        return [
+            "### Stock monthly slices",
+            "",
+            "A fresh one-month account does not warm a 20- or 50-bar indicator, so those slices are not a test. The out-of-sample window above is the stock test. Parameters were not refit.",
+            "",
+        ]
     lines = ["### Stock monthly walk-forward (out-of-sample months, fresh account, frozen parameters)", ""]
-    lines.append("| Month | Strategy | Trades | Trades/month | Win rate | Profit % | Max drawdown | Profit factor |")
-    lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    lines.append("| Month | Strategy | Trades | Trades/month | Win rate | Profit % | Max drawdown | Profit factor | Fees |")
+    lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     cursor = datetime(cut.year, cut.month, 1, tzinfo=cut.tzinfo)
     while cursor < end:
         nxt = _next_month(cursor)
@@ -436,23 +535,16 @@ def _stock_months(book, config, cut, end) -> list[str]:
         }
         sliced = {symbol: candles for symbol, candles in sliced.items() if len(candles) >= 3}
         if sliced:
-            for strategy_name, factory in (
-                ("TradeMateStockTrend", lambda: TrendStrategy(config.fast_ema, config.slow_ema, max_stop_pct=config.max_stop_pct)),
-                ("TradeMateStockTrendV2", lambda: _v2(config, load_strategy)),
-            ):
+            for strategy_name in STOCK_STRATEGIES:
                 config.strategy = strategy_name
-                result = run_portfolio_backtest(sliced, config, factory())
+                result = run_portfolio_backtest(sliced, config, load_strategy(config))
                 summary = performance(result)
+                summary["fees"] = sum(trade.costs for trade in result.trades)
                 summary.update(window=cursor.strftime("%Y-%m"), strategy=strategy_name)
                 lines.append(_table([summary])[-1])
         cursor = nxt
     lines.append("")
     return lines
-
-
-def _v2(config, load_strategy):
-    config.strategy = "TradeMateStockTrendV2"
-    return load_strategy(config)
 
 
 def _next_month(moment: datetime) -> datetime:
@@ -532,6 +624,73 @@ def _store_crypto(pair: str, timeframe: str, frame) -> None:
     handler = get_datahandler(BINANCE, "feather")
     stored = frame.copy()
     handler.ohlcv_store(pair, timeframe, data=stored, candle_type=CandleType.SPOT)
+
+
+def _trade_fees(trades: list[dict]) -> float:
+    total = 0.0
+    for trade in trades:
+        if "fee_open_cost" in trade or "fee_close_cost" in trade:
+            total += float(trade.get("fee_open_cost") or 0) + float(trade.get("fee_close_cost") or 0)
+            continue
+        stake = float(trade.get("stake_amount") or 0)
+        total += stake * float(trade.get("fee_open") or 0)
+        total += stake * (1 + float(trade.get("profit_ratio") or 0)) * float(trade.get("fee_close") or 0)
+    return total
+
+
+def _is_daily_research(book: dict) -> bool:
+    from trademate.stocks.calendar import IST
+
+    sample = next(iter(book.values()), [])
+    hits = 0
+    for candle in sample[:40]:
+        local = candle.time.astimezone(IST)
+        if local.hour == 10 and local.minute == 0:
+            hits += 1
+    return hits >= 15
+
+
+def _yahoo_daily(ticker: str, ist) -> list[dict]:
+    now = int(time.time())
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+        f"?interval=1d&period1=1609459200&period2={now}&events=div%2Csplits&includeAdjustedClose=true"
+    )
+    try:
+        payload = json.loads(_get(url))
+    except Exception:
+        return []
+    result = (payload.get("chart") or {}).get("result") or []
+    if not result:
+        return []
+    chart = result[0]
+    stamps = chart.get("timestamp") or []
+    quote = ((chart.get("indicators") or {}).get("quote") or [{}])[0]
+    adjusted = ((chart.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
+    candles = []
+    seen: dict[str, dict] = {}
+    for index, stamp in enumerate(stamps):
+        close = (quote.get("close") or [None])[index]
+        if close is None:
+            continue
+        factor = 1.0
+        if index < len(adjusted) and adjusted[index] not in (None, 0) and close:
+            factor = float(adjusted[index]) / float(close)
+        local = datetime.fromtimestamp(int(stamp), tz=ist)
+        if local.weekday() >= 5:
+            continue
+        moment = local.replace(hour=10, minute=0, second=0, microsecond=0)
+        candle = {
+            "time": moment.isoformat(),
+            "open": float((quote.get("open") or [close])[index] or close) * factor,
+            "high": float((quote.get("high") or [close])[index] or close) * factor,
+            "low": float((quote.get("low") or [close])[index] or close) * factor,
+            "close": float(close) * factor,
+            "volume": float((quote.get("volume") or [0])[index] or 0),
+        }
+        seen[candle["time"]] = candle
+    candles = [seen[key] for key in sorted(seen)]
+    return candles
 
 
 def _yahoo_15m(ticker: str, ist) -> list[dict]:
