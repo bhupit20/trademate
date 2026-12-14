@@ -1,0 +1,21 @@
+/opt/trademate/user_data/logs/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su trademate trademate
+}
+
+/var/log/caddy/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su caddy caddy
+}

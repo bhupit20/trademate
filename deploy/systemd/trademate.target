@@ -1,0 +1,7 @@
+[Unit]
+Description=TradeMate paper stack
+Wants=trademate-alerts.service trademate-crypto.service trademate-stocks.service trademate-dashboard.service
+After=network-online.target
+
+[Install]
+WantedBy=multi-user.target

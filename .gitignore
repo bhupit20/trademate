@@ -18,5 +18,6 @@ config/dashboard-login.txt
 config/upstox_token.json
 config/stocks-api-login.txt
 config/telegram.json
+deploy/trademate.env
 dashboard/node_modules/
 dashboard/dist/

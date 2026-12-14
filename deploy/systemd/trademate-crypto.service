@@ -1,0 +1,31 @@
+[Unit]
+Description=TradeMate crypto dry-run (loopback :8080)
+After=network-online.target trademate-alerts.service
+Wants=network-online.target
+PartOf=trademate.target
+
+[Service]
+Type=simple
+User=trademate
+Group=trademate
+WorkingDirectory=/opt/trademate
+EnvironmentFile=/etc/trademate/trademate.env
+Environment=PYTHONUNBUFFERED=1
+Environment=FREQTRADE__DRY_RUN=true
+UMask=0077
+ExecStart=/opt/trademate/.venv/bin/python /opt/trademate/deploy/paper_guard.py -- /opt/trademate/.venv/bin/trademate-cli trade --config config/config.dry-run.json --config config/config.local.json --userdir user_data --strategy TradeMateTrend --dry-run
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trademate /home/trademate
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trademate-crypto
+
+[Install]
+WantedBy=trademate.target
